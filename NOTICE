@@ -1,0 +1,8 @@
+This plugin's UI structure (sidebar panel + main panel), store/atomic-write pattern,
+and Markdown renderer were adapted from Limsanity/dsh-video-summary (MIT License):
+https://github.com/Limsanity/dsh-video-summary
+
+Its package.json, client slot registration and CSS/token usage were used as a reference
+for building a DSH Web GUI video-summary plugin. The ZCMU cloud-classroom API integration,
+lecture preparation pipeline (subtitles / faster-whisper transcription / slide frames),
+and review-note workflow are original to this project.

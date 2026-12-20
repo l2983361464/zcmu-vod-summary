@@ -1,0 +1,7 @@
+# 云课堂课堂总结 · 宿主插件行
+# 默认使用插件内置路径（DSH 数据目录下）；如需自定义，可在自己的 DSH profile 配置里覆盖：
+#   dataDir / notesDir / tokenFile / hfHome / pythonPath / whisperModel / frameInterval / maxChars / framesEnabled / device
+- insert:
+    - id: zcmu-vod-summary
+      name: dsh-zcmu-vod-summary
+      config: {}

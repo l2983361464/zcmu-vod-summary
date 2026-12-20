@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+
+# 个人运行数据与凭据（绝不要提交）
+plugin-data/
+models/
+点播课总结/
+token.txt
+transcription.json
+library.json
+library.json.bak
+.env
+.env.*
