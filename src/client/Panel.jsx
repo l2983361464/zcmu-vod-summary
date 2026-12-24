@@ -3,7 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from './markdown.js'
 import { noteToPlainText, renderGroupStandaloneHtml, renderStandaloneHtml } from './note.js'
-import { dateStamp, formatCount, formatWhen, stageOf, statusOf } from './format.js'
+import {
+  dateStamp,
+  formatCount,
+  formatCny,
+  formatDuration,
+  formatWhen,
+  lessonStatusText,
+  lessonTone,
+  stageOf,
+  statusOf,
+} from './format.js'
 
 const FILTERS = [
   { key: 'all', label: '全部' },
@@ -19,9 +29,9 @@ const GEN_MODES = [
 ]
 
 const GEN_MODE_HINTS = {
-  full: '只写详细版（单堂课复习笔记）',
-  brief: '只写精简版（分级精简版）',
-  both: '同一堂课同时写详细版和精简版',
+  full: '只生成详细版（单堂课复习笔记）',
+  brief: '只生成精简版（分级精简版）',
+  both: '同一堂课同时生成详细版和精简版',
 }
 
 async function getJson(path, options) {
@@ -67,45 +77,14 @@ function courseNameOf(item) {
   return String(item?.courseName || '').trim() || '未命名课程'
 }
 
-function stripPreviewMarkdown(value) {
-  return String(value ?? '')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 function previewTextOf(item) {
-  for (const source of [item?.summary, item?.conciseSummary]) {
-    const summary = String(source || '')
-    if (!summary) continue
-    const lines = summary.replace(/\r/g, '').split('\n')
-    for (let i = 0; i < lines.length; i++) {
-      if (/^##\s+/.test(lines[i]) && /一句话主题|主题|导读|概述|先记这一句/.test(lines[i])) {
-        const body = []
-        for (let j = i + 1; j < lines.length; j++) {
-          if (/^#{1,6}\s+/.test(lines[j])) break
-          const text = lines[j].trim()
-          if (!text) {
-            if (body.length) break
-            continue
-          }
-          body.push(text)
-        }
-        const result = stripPreviewMarkdown(body.join(' '))
-        if (result) return result
-      }
-    }
-  }
-  return stripPreviewMarkdown(item?.summaryHead || item?.summary || item?.conciseSummary)
+  return item?.summaryPreview || String(item?.summaryHead || '').trim()
 }
 
 function hasVersion(item, mode) {
-  if (!item) return false
-  const full = Boolean(String(item.summary || '').trim())
-  const brief = Boolean(String(item.conciseSummary || '').trim())
+  if (!item || item.status !== 'summarized') return false
+  const full = item.hasSummary !== undefined ? Boolean(item.hasSummary) : Boolean(String(item.summary || '').trim())
+  const brief = item.hasConcise !== undefined ? Boolean(item.hasConcise) : Boolean(String(item.conciseSummary || '').trim())
   if (mode === 'brief') return brief
   if (mode === 'both') return full && brief
   return full
@@ -404,6 +383,242 @@ function TokenBox({ onSaved }) {
   )
 }
 
+function StatusDot({ tone, label }) {
+  return (
+    <span className={`zv-status-dot is-${tone}`} title={label || ''} aria-label={label || ''} role="img" />
+  )
+}
+
+function LessonSelect({ lessons, value, onChange, disabled, loading, getRecord }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(-1)
+  const rootRef = useRef(null)
+  const triggerRef = useRef(null)
+  const selectedIndex = lessons.findIndex((lesson) => String(lesson.courseId) === String(value))
+  const selected = selectedIndex >= 0 ? lessons[selectedIndex] : null
+  const selectedRecord = selected ? getRecord(selected.courseId) : null
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onPointerDown = (event) => {
+      if (!rootRef.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [open])
+
+  useEffect(() => {
+    if (disabled || loading) setOpen(false)
+  }, [disabled, loading])
+
+  useEffect(() => {
+    if (open) setActive(selectedIndex >= 0 ? selectedIndex : 0)
+  }, [open, selectedIndex])
+
+  const choose = (index) => {
+    const lesson = lessons[index]
+    if (!lesson) return
+    onChange(String(lesson.courseId))
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
+
+  const onKeyDown = (event) => {
+    if (disabled || loading) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) {
+        setOpen(true)
+        return
+      }
+      const delta = event.key === 'ArrowDown' ? 1 : -1
+      setActive((prev) => Math.max(0, Math.min(lessons.length - 1, (prev < 0 ? 0 : prev) + delta)))
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      if (!open) setOpen(true)
+      else if (active >= 0 && active < lessons.length) choose(active)
+      else setOpen(false)
+    } else if (event.key === 'Home' && open) {
+      event.preventDefault()
+      setActive(0)
+    } else if (event.key === 'End' && open) {
+      event.preventDefault()
+      setActive(lessons.length - 1)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      setOpen(false)
+    } else if (event.key === 'Tab') {
+      setOpen(false)
+    }
+  }
+
+  const placeholder = loading ? '节次加载中…' : '选择节次'
+  return (
+    <div className={`zv-lesson-select${open ? ' is-open' : ''}`} ref={rootRef}>
+      <button
+        type="button"
+        ref={triggerRef}
+        className="zv-input zv-select-trigger"
+        onClick={() => !disabled && !loading && setOpen((prev) => !prev)}
+        onKeyDown={onKeyDown}
+        disabled={disabled || loading}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="选择节次"
+        aria-activedescendant={open && active >= 0 ? `zv-lesson-opt-${active}` : undefined}
+      >
+        <span className="zv-option-label">
+          {selected
+            ? `${selected.begin} · 第${selected.leti}节 · ${selected.room}${selected.hasPpt ? ' · 有PPT切片' : ''}`
+            : placeholder}
+        </span>
+        {selected ? <StatusDot tone={lessonTone(selectedRecord)} label={lessonStatusText(selectedRecord)} /> : null}
+        <span className="zv-select-caret" aria-hidden="true">▾</span>
+      </button>
+      {open ? (
+        <ul className="zv-lesson-menu" role="listbox" aria-label="节次列表">
+          {lessons.map((lesson, index) => {
+            const record = getRecord(lesson.courseId)
+            const tone = lessonTone(record)
+            const label = lessonStatusText(record)
+            const isSelected = index === selectedIndex
+            return (
+              <li
+                key={lesson.courseId}
+                id={`zv-lesson-opt-${index}`}
+                role="option"
+                aria-selected={isSelected}
+                className={`zv-lesson-opt${index === active ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => choose(index)}
+              >
+                <span className="zv-option-label">
+                  {lesson.begin} · 第{lesson.leti}节 · {lesson.room}
+                  {lesson.hasPpt ? ' · 有PPT切片' : ''}
+                </span>
+                <span className="zv-option-status">
+                  <span className="zv-sr-only">{label}</span>
+                  <StatusDot tone={tone} label={label} />
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function AutoJobCard({ job, onCancel, onDismiss, cancelBusy }) {
+  if (!job) return null
+  const cost = job.cost || null
+  const processed = (job.completed || 0) + (job.failed || 0) + (job.cancelled || 0)
+  const running = job.status === 'running'
+  const current = running ? job.items?.find((item) => item.status === 'running') : null
+  const percent = job.total ? Math.max(0, Math.min(100, Math.round((processed / job.total) * 100))) : 0
+  const failedItems = (job.items || []).filter((item) => item.status === 'failed')
+  const warningItems = (job.items || []).filter((item) => item.warnings?.length)
+  const statusLabel = running
+    ? '正在自动总结'
+    : job.status === 'cancelled'
+      ? '自动总结已取消'
+      : job.status === 'failed'
+        ? '自动总结任务异常'
+        : job.failed
+          ? '自动总结结束（有失败节次）'
+          : '自动总结完成'
+  const llm = cost?.llm
+  const asr = cost?.asr
+  return (
+    <section className={`zv-job${job.failed ? ' has-failures' : ''}`} aria-live="polite">
+      <div className="zv-job-head">
+        <div className="zv-job-title-wrap">
+          <span className="zv-job-kicker">自动总结任务</span>
+          <h2 className="zv-job-title">{statusLabel} · {job.course?.name || '云课堂'}</h2>
+        </div>
+        <div className="zv-job-actions">
+          {running ? (
+            <button type="button" className="zv-btn zv-gen-btn" onClick={onCancel} disabled={cancelBusy}>
+              {cancelBusy ? '正在取消…' : '取消任务'}
+            </button>
+          ) : (
+            <button type="button" className="zv-link-btn" onClick={onDismiss}>收起报告</button>
+          )}
+        </div>
+      </div>
+      <div className="zv-job-progress-row">
+        <div className="zv-job-progress" role="progressbar" aria-valuemin={0} aria-valuemax={job.total || 1} aria-valuenow={processed} aria-label="自动总结进度">
+          <span className="zv-job-progress-bar" style={{ width: `${percent}%` }} />
+        </div>
+        <span className="zv-job-count">
+          已完成 {processed}/{job.total || 0} · 成功 {job.completed || 0} · 失败 {job.failed || 0}
+          {job.cancelled ? ` · 取消 ${job.cancelled}` : ''}
+        </span>
+      </div>
+      <div className="zv-job-line">
+        {running
+          ? current
+            ? `正在处理：${current.title || current.begin || current.courseId} · ${current.stage || '准备中'}`
+            : '正在准备第一节…'
+          : `本次生成：${job.modeLabel || job.mode} · ${job.regenerate ? '覆盖对应版本' : '仅补齐缺少的版本'}`}
+      </div>
+      {job.status === 'failed' && job.error ? <div className="zv-job-error">{job.error}</div> : null}
+      {failedItems.length ? (
+        <details className="zv-job-details zv-job-failures" open={!running && failedItems.length <= 3}>
+          <summary>失败节次（{failedItems.length}）</summary>
+          <ul>
+            {failedItems.map((item) => (
+              <li key={item.courseId}><strong>{item.title || item.begin}</strong>：{item.error || '失败'}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {warningItems.length ? (
+        <details className="zv-job-details">
+          <summary>已保存但有导出提示（{warningItems.length} 节）</summary>
+          <ul>
+            {warningItems.map((item) => (
+              <li key={item.courseId}><strong>{item.title || item.begin}</strong>：{item.warnings.join('；')}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {cost ? (
+        <div className="zv-cost">
+          <div className="zv-cost-total">
+            <span>云端费用（公开牌价估算）</span>
+            <strong>{formatCny(cost.totalCny)}</strong>
+            {!cost.complete ? <em>部分项目未计价</em> : null}
+          </div>
+          <details className="zv-job-details zv-cost-details">
+            <summary>查看费用构成</summary>
+            <div className="zv-cost-grid">
+              <div>
+                <div className="zv-cost-name">总结模型 · {llm?.model || '—'}</div>
+                <div>
+                  {llm?.calls || 0} 次调用 · 输入 {formatCount(llm?.inputTokens)} tokens（缓存命中 {formatCount(llm?.cacheReadTokens)}）· 输出 {formatCount(llm?.outputTokens)} tokens
+                </div>
+                <div>{llm?.priced === false ? '该模型未内置牌价，未估算金额' : `模型估算 ${formatCny(llm?.costCny)}`}</div>
+              </div>
+              <div>
+                <div className="zv-cost-name">云端语音转写 · {asr?.calls || 0} 节新增</div>
+                {asr?.items?.length ? asr.items.map((item, index) => (
+                  <div key={`${item.courseId}-${index}`}>
+                    {item.title || item.begin || item.courseId}：{item.provider === 'dashscope' ? '阿里云百炼' : item.provider === 'tencent' ? '腾讯云' : item.provider} · 音频 {formatDuration(item.durationSec)} · {formatCny(item.costCny)}{item.durationSource === 'segments' ? '（按文稿末时间估算时长）' : ''}
+                  </div>
+                )) : <div>本次没有新增云端转写（复用了已存转录稿、平台字幕或本地转写）。</div>}
+                <div>转写估算 {formatCny(asr?.totalCny)}</div>
+              </div>
+            </div>
+            <div className="zv-cost-note">按 {cost.pricingAsOf} 公开牌价估算，未扣免费额度、资源包或优惠，实际以云厂商账单为准。</div>
+          </details>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
 export function ZcmuPanel({ startSummary, openSession }) {
   const [health, setHealth] = useState(null)
   const [items, setItems] = useState([])
@@ -437,8 +652,15 @@ export function ZcmuPanel({ startSummary, openSession }) {
   const [batchIncludeDone, setBatchIncludeDone] = useState(false)
   const [examPrompt, setExamPrompt] = useState('')
   const [toast, setToast] = useState('')
+  const [matchedIds, setMatchedIds] = useState(null)
+  const [job, setJob] = useState(null)
+  const [jobStarting, setJobStarting] = useState(false)
+  const [cancelBusy, setCancelBusy] = useState(false)
+  const [jobDismissed, setJobDismissed] = useState(false)
   const pollRef = useRef(null)
   const toastTimer = useRef(null)
+  const queryRef = useRef('')
+  queryRef.current = query
 
   const showToast = useCallback((message) => {
     setToast(message)
@@ -446,16 +668,30 @@ export function ZcmuPanel({ startSummary, openSession }) {
     toastTimer.current = setTimeout(() => setToast(''), 6000)
   }, [])
 
-  const refreshLibrary = useCallback(async ({ quiet = false } = {}) => {
+  const refreshLibrary = useCallback(async ({ quiet = false, q = queryRef.current } = {}) => {
     if (!quiet) setLoading(true)
     try {
-      const data = await getJson('/zcmu-vod/library')
+      const term = String(q ?? '').trim()
+      const data = await getJson(`/zcmu-vod/library${term ? `?q=${encodeURIComponent(term)}` : ''}`)
       setItems(Array.isArray(data.items) ? data.items : [])
+      setMatchedIds(Array.isArray(data.matches) ? data.matches.map(String) : null)
       setError('')
     } catch (err) {
       if (!quiet) setError(String(err?.message ?? err))
     } finally {
       if (!quiet) setLoading(false)
+    }
+  }, [])
+
+  const refreshJob = useCallback(async () => {
+    try {
+      const data = await getJson('/zcmu-vod/jobs')
+      const next = data?.job || null
+      if (next?.status === 'running') setJobDismissed(false)
+      setJob(next)
+      return next
+    } catch {
+      return null
     }
   }, [])
 
@@ -494,12 +730,20 @@ export function ZcmuPanel({ startSummary, openSession }) {
 
   useEffect(() => {
     refreshLibrary()
+    refreshJob()
     refreshHealth()
     return () => {
       clearTimeout(toastTimer.current)
       clearInterval(pollRef.current)
     }
-  }, [refreshLibrary, refreshHealth])
+  }, [refreshJob, refreshLibrary, refreshHealth])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      refreshLibrary({ quiet: true, q: query })
+    }, query ? 220 : 0)
+    return () => clearTimeout(timer)
+  }, [query, refreshLibrary])
 
   useEffect(() => {
     setBatchIncludeDone(false)
@@ -534,9 +778,36 @@ export function ZcmuPanel({ startSummary, openSession }) {
     }
   }, [courseId, lessonTick])
 
-  // 有任务在准备时勤刷，平时 20 秒；页面切后台就不刷
+  // 自动总结运行期间每 1.5 秒同步任务进度和轻量笔记库，让已保存的节次立即可见。
+  useEffect(() => {
+    if (job?.status !== 'running') return undefined
+    let active = true
+    const timer = setInterval(async () => {
+      if (!active || document.visibilityState === 'hidden') return
+      const next = await refreshJob()
+      await refreshLibrary({ quiet: true })
+      if (active && next && next.status !== 'running') {
+        setToast(
+          next.status === 'cancelled'
+            ? '自动总结已取消，已完成的节次仍保留。'
+            : next.failed
+              ? `自动总结结束：成功 ${next.completed || 0} 节，失败 ${next.failed} 节，请查看失败原因。`
+              : `自动总结完成：${next.completed || 0} 节已保存，可直接打开查看。`,
+        )
+        clearTimeout(toastTimer.current)
+        toastTimer.current = setTimeout(() => setToast(''), 7000)
+      }
+    }, 1500)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [job?.id, job?.status, refreshJob, refreshLibrary])
+
+  // 没有自动任务时：有 working 记录则 4 秒刷，平时 20 秒；页面切后台就不刷。
   useEffect(() => {
     clearInterval(pollRef.current)
+    if (job?.status === 'running') return undefined
     const busy = items.some((item) => item.status === 'working')
     pollRef.current = setInterval(
       () => {
@@ -546,7 +817,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
       busy ? 4000 : 20000,
     )
     return () => clearInterval(pollRef.current)
-  }, [items, refreshLibrary])
+  }, [items, job?.status, refreshLibrary])
 
   const selectedLesson = useMemo(() => lessons.find((l) => l.courseId === lessonId) || null, [lessons, lessonId])
   const itemById = useMemo(() => new Map(items.map((x) => [String(x.id), x])), [items])
@@ -555,7 +826,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
     [courses, courseId],
   )
   const courseSummaryCount = useMemo(
-    () => (selectedCourse ? items.filter((x) => x.courseName === selectedCourse.name && (x.summary || x.conciseSummary)).length : 0),
+    () => (selectedCourse ? items.filter((x) => x.courseName === selectedCourse.name && (x.hasSummary || x.hasConcise)).length : 0),
     [selectedCourse, items],
   )
   const batchTargets = useMemo(
@@ -565,13 +836,13 @@ export function ZcmuPanel({ startSummary, openSession }) {
   const batchSkipped = Math.max(0, lessons.length - batchTargets.length)
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const search = query.trim() ? new Set(matchedIds || []) : null
     return items.filter((item) => {
       if (filter !== 'all' && item.status !== filter) return false
-      if (!q) return true
-      return [item.title, item.courseName, item.teacher, item.summary, item.conciseSummary].some((s) => String(s ?? '').toLowerCase().includes(q))
+      if (search && !search.has(String(item.id))) return false
+      return true
     })
-  }, [items, query, filter])
+  }, [items, query, filter, matchedIds])
 
   const filteredByCourse = useMemo(() => {
     const map = new Map()
@@ -628,35 +899,6 @@ export function ZcmuPanel({ startSummary, openSession }) {
     [items],
   )
 
-  const versionRuleText = (mode, idText) => {
-    if (mode === 'brief') {
-      return `只写精简版（不要写详细版）。精简版按「分级精简版」格式写：首行标题用 # 《课程名》· YYYY-MM-DD 第N节 分级精简版；开头写「## 先记这一句」一段总括；正文按「## ★★★ 非常重要（老师亲口明确说）」「## ★★ 重点」「## ★ 一般」「## ○ 了解」分级整理，每条附依据时间点（老师原话、课件或转写）；严格区分老师亲口明确的重点/考试提示与按课堂份量整理的推断，不要把推断写成“必考”。写完后调用 zcmu_vod_save({ id: ${idText}, conciseSummary: "<精简版Markdown>", title: "<短标题>" }) 保存到「课堂总结」面板；如已有详细版请保留，不要覆盖。`
-    }
-    if (mode === 'both') {
-      return `同一堂课同时生成详细版和精简版。详细版按「单堂课复习笔记」结构写完整中文总结：一句话主题、本节学习目标、教学流程（带 [mm:ss] 时间点）、核心知识点、课上例题与答案、易错点、老师反复强调/考试提示、3–6 道自测题与答案、数据来源与不确定项。精简版按「分级精简版」格式写：首行标题用 # 《课程名》· YYYY-MM-DD 第N节 分级精简版；开头写「## 先记这一句」；正文按「## ★★★ 非常重要（老师亲口明确说）」「## ★★ 重点」「## ★ 一般」「## ○ 了解」分级，每条附依据时间点，严格区分老师原话与推断。写完后调用一次 zcmu_vod_save({ id: ${idText}, summary: "<详细版Markdown>", conciseSummary: "<精简版Markdown>", takeaways: ["..."], title: "<短标题>" }) 同时保存两版到「课堂总结」面板。`
-    }
-    return `按「单堂课复习笔记」结构写详细版中文总结：一句话主题、本节学习目标、教学流程（带 [mm:ss] 时间点）、核心知识点、课上例题与答案、易错点、老师反复强调/考试提示、3–6 道自测题与答案、数据来源与不确定项。写完后调用 zcmu_vod_save({ id: ${idText}, summary: "<详细版Markdown>", takeaways: ["..."] }) 保存到「课堂总结」面板。`
-  }
-
-  const buildPrompt = (record) => {
-    const name = record.courseName || '云课堂'
-    const when = record.beginText || record.begin || ''
-    const leti = record.letiNumber ?? record.leti ?? ''
-    const id = record.id || record.courseId
-    return `请用 zcmu_vod 插件工具总结浙江中医药大学云课堂点播的这堂课：${name} ${when} 第${leti}节（courseId=${id}）。先调用 zcmu_vod_prepare({ courseId: "${id}" }) 获取/转写本堂课内容。本次生成：${GEN_MODE_HINTS[genMode]}。只写本堂课实际出现的内容，不要混入其他节次。${versionRuleText(genMode, `"${id}"`)}文件命名、md 集中存放和详细版/精简版目录归档由插件统一处理，不要自行移动、改名或另存文件。`
-  }
-
-  const buildCoursePrompt = (course, targets) => {
-    const name = course.name || '云课堂'
-    const lessonLines = targets
-      .map((l) => `- ${l.begin || '时间未知'}（第${l.leti ?? '?'}节）courseId=${l.courseId}`)
-      .join('\n')
-    const scope = batchIncludeDone
-      ? '全部节次（包括已有对应版本笔记的节次，已有版本需要重新生成并覆盖保存）'
-      : '仅尚未生成所选版本的节次（所选版本已齐全的跳过）'
-    return `请用 zcmu_vod 插件工具为整门课程《${name}》（teclId=${course.teclId}）批量生成复习笔记。\n本次生成：${GEN_MODE_HINTS[genMode]}。\n范围：${scope}，本次共 ${targets.length} 节：\n${lessonLines}\n\n处理规则：\n1. 按上面顺序逐节处理，不要跳过列表里的节次，也不要自行增删节次。\n2. 对每一节调用 zcmu_vod_prepare({ courseId: "..." }) 获取材料；如果某一节没有录播、没有字幕且转写无结果，记录失败原因，继续下一节，不要中断整个任务。\n3. 每一节都按以下要求写：${versionRuleText(genMode, '"..."')}只写这一节的内容，不要把不同节次混在一起。文件命名、md 集中存放和详细版/精简版目录归档由插件统一处理，不要自行移动、改名或另存文件。\n4. 全部完成后汇总：成功节次、失败节次及原因。`
-  }
-
   const buildExamPrompt = (course, requirements) => {
     const name = course.name || '云课堂'
     const req = String(requirements || '').trim()
@@ -672,6 +914,26 @@ export function ZcmuPanel({ startSummary, openSession }) {
     showToast(ok ? '已在新会话中打开试卷生成，按回车开始。' : '无法打开新会话，请在对话里直接说「用课堂总结出一套试卷」。')
   }
 
+  const jobRunning = job?.status === 'running'
+  const startAutoJob = async (payload, okMessage) => {
+    if (jobRunning || jobStarting) return
+    setJobStarting(true)
+    try {
+      const data = await getJson('/zcmu-vod/jobs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      setJob(data.job || null)
+      setJobDismissed(false)
+      showToast(okMessage)
+    } catch (err) {
+      showToast(`无法开始自动总结：${String(err?.message ?? err)}`)
+    } finally {
+      setJobStarting(false)
+    }
+  }
+
   const startCourseBatch = () => {
     if (!selectedCourse) return
     if (!lessons.length) {
@@ -682,23 +944,48 @@ export function ZcmuPanel({ startSummary, openSession }) {
       showToast('所选版本都已生成齐全；勾选「已有对应版本的节次也重新生成」后才能整门课重做。')
       return
     }
-    const ok = startSummary(buildCoursePrompt(selectedCourse, batchTargets))
-    showToast(
-      ok
-        ? `已在新会话中打开整门课批量生成（${batchTargets.length} 节，${GEN_MODES.find((m) => m.key === genMode)?.label || ''}），按回车开始。`
-        : '无法打开新会话，请在对话里直接说「生成整门课所有节次笔记」。',
+    return startAutoJob(
+      { teclId: selectedCourse.teclId, courseName: selectedCourse.name, mode: genMode, regenerate: batchIncludeDone },
+      `已开始自动总结整门课（${batchTargets.length} 节，${GEN_MODES.find((m) => m.key === genMode)?.label || ''}）；无需发送提示词，每完成一节会立即保存并显示在笔记库。`,
     )
   }
 
   const startLesson = () => {
-    if (!selectedLesson) return
-    const ok = startSummary(buildPrompt(selectedLesson))
-    showToast(ok ? '已在新会话中打开，按下回车发送即可开始。' : '无法打开新会话，请在对话里直接说「总结这堂课」。')
+    if (!selectedCourse || !selectedLesson) return
+    return startAutoJob(
+      { teclId: selectedCourse.teclId, courseName: selectedCourse.name, lessonIds: [selectedLesson.courseId], mode: genMode, regenerate: true },
+      '已开始自动总结这堂课；无需发送提示词，完成后会直接显示在笔记库。',
+    )
   }
 
   const startRecord = (record) => {
-    const ok = startSummary(buildPrompt(record))
-    showToast(ok ? '已在新会话中打开，按下回车发送即可开始。' : '无法打开新会话，请在对话里直接说「总结这堂课」。')
+    if (!record) return
+    const teclId = record.teclId || courses.find((course) => course.name === record.courseName)?.teclId
+    if (!teclId) {
+      showToast('找不到该记录所属的课程 teclId，请刷新课程列表后重试。')
+      return
+    }
+    return startAutoJob(
+      { teclId, courseName: record.courseName || '', lessonIds: [record.id || record.courseId], mode: genMode, regenerate: true },
+      '已开始自动总结这堂课；无需发送提示词，完成后会直接显示。',
+    )
+  }
+
+  const cancelJob = async () => {
+    if (!job || cancelBusy) return
+    setCancelBusy(true)
+    try {
+      await getJson('/zcmu-vod/jobs/cancel', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: job.id }),
+      })
+      await refreshJob()
+    } catch (err) {
+      showToast(`取消失败：${String(err?.message ?? err)}`)
+    } finally {
+      setCancelBusy(false)
+    }
   }
 
   const beginBrowserLogin = () => {
@@ -752,6 +1039,8 @@ export function ZcmuPanel({ startSummary, openSession }) {
   const hasConcise = Boolean(detail?.conciseSummary)
   const showingBrief = viewMode === 'brief' && hasConcise
   const activeSummary = showingBrief ? detail.conciseSummary : detail?.summary || ''
+  const renderedSummary = useMemo(() => renderMarkdown(activeSummary), [activeSummary])
+  const selectedJobItem = jobRunning && detail ? job.items?.find((item) => item.courseId === String(detail.id)) : null
 
   const copySummary = async () => {
     if (!activeSummary) return
@@ -826,7 +1115,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
   const prepareGroupExport = (courseName, mode) => {
     const label = mode === 'brief' ? '精简版' : '详细版'
     const all = exportCourseItems(courseName)
-    const usable = all.filter((item) => String((mode === 'brief' ? item.conciseSummary : item.summary) || '').trim())
+    const usable = all.filter((item) => (mode === 'brief' ? Boolean(item.hasConcise) : Boolean(item.hasSummary)))
     if (!all.length) {
       showToast(`《${courseName}》还没有可导出的记录。`)
       return null
@@ -850,10 +1139,13 @@ export function ZcmuPanel({ startSummary, openSession }) {
     const prepared = prepareGroupExport(group.name, mode)
     if (!prepared) return
     try {
-      const notes = prepared.usable.map((item) => ({
-        ...item,
-        summary: prepared.mode === 'brief' ? item.conciseSummary : item.summary,
-      }))
+      const fullItems = await Promise.all(prepared.usable.map((item) => getJson(`/zcmu-vod/item?id=${encodeURIComponent(item.id)}`).then((data) => data.item)))
+      const notes = fullItems
+        .filter((item) => String((prepared.mode === 'brief' ? item?.conciseSummary : item?.summary) || '').trim())
+        .map((item) => ({
+          ...item,
+          summary: prepared.mode === 'brief' ? item.conciseSummary : item.summary,
+        }))
       const html = renderGroupStandaloneHtml(notes, {
         courseName: group.name,
         versionLabel: prepared.label,
@@ -1005,17 +1297,17 @@ export function ZcmuPanel({ startSummary, openSession }) {
               <div className="zv-detail-body">
                 <div className="zv-detail-main">
                   {activeSummary ? (
-                    <div className="zv-summary">{renderMarkdown(activeSummary)}</div>
+                    <div className="zv-summary">{renderedSummary}</div>
                   ) : (
                     <div className="zv-empty zv-empty-inline">
-                      <div className="zv-empty-title">{detail.status === 'working' ? '这堂课的材料正在准备中' : '还没有总结'}</div>
+                      <div className="zv-empty-title">{selectedJobItem ? '自动总结进行中…' : detail.status === 'working' ? '这堂课的材料正在准备中' : '还没有总结'}</div>
                       <div className="zv-empty-hint">
-                        {detail.status === 'transcribed'
-                          ? '材料已经就绪，点击下面的按钮让 agent 写复习笔记并保存。'
-                          : '点击下面的按钮让 agent 准备材料并写复习笔记。'}
+                        {selectedJobItem
+                          ? `正在${selectedJobItem.stage || '处理'}；完成后本页和笔记库都会直接显示，无需发送提示词。`
+                          : '点击下面的按钮后由插件自动准备材料并写复习笔记，无需发送提示词，完成后可直接在本页查看。'}
                       </div>
-                      <button type="button" className="zv-btn zv-btn-primary" onClick={() => startRecord(detail)}>
-                        生成这堂课的复习笔记
+                      <button type="button" className="zv-btn zv-btn-primary" onClick={() => startRecord(detail)} disabled={jobRunning || jobStarting}>
+                        {jobRunning ? '已有自动总结任务运行中' : jobStarting ? '正在启动…' : '自动总结这堂课'}
                       </button>
                     </div>
                   )}
@@ -1042,8 +1334,10 @@ export function ZcmuPanel({ startSummary, openSession }) {
                     <dd>{detail.room || '—'}</dd>
                     <dt>节次</dt>
                     <dd>第{detail.letiNumber || '—'}节</dd>
-                    <dt>材料</dt>
-                    <dd>{detail.sourceText || '—'} · {formatCount(detail.chars)} 字</dd>
+                    <dt>转写方式</dt>
+                    <dd>{detail.sourceText || '—'}</dd>
+                    <dt>材料字数</dt>
+                    <dd>{formatCount(detail.chars)} 字 · {detail.segments || 0} 段</dd>
                     <dt>课件</dt>
                     <dd>{detail.slidesCount ? `${detail.slidesCount} 个切片` : '—'}</dd>
                     <dt>文件</dt>
@@ -1095,6 +1389,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
             className="zv-btn"
             onClick={() => {
               refreshLibrary()
+              refreshJob()
               refreshHealth()
             }}
           >
@@ -1144,12 +1439,18 @@ export function ZcmuPanel({ startSummary, openSession }) {
         </details>
       ) : null}
 
+      {job && !jobDismissed ? (
+        <div className="zv-job-wrap">
+          <AutoJobCard job={job} onCancel={cancelJob} onDismiss={() => setJobDismissed(true)} cancelBusy={cancelBusy} />
+        </div>
+      ) : null}
+
       <section className="zv-top">
         <div className="zv-pick-card">
           <div className="zv-pick-head">
             <div>
               <div className="zv-pick-title">选择课程与节次</div>
-              <div className="zv-pick-sub">选课程 → 选节次 → 生成单节笔记；可只生成详细版、只生成精简版，或两版都生成；也可以一次生成整门课所有节次（都会新开一个会话，由 agent 准备材料并写总结）</div>
+              <div className="zv-pick-sub">选课程 → 选节次 → 自动生成笔记。点击后由插件逐节准备、总结并保存，无需发送提示词；每完成一节即可在下方笔记库直接打开。课表节次选项末尾的圆点：<span className="zv-legend-item"><span className="zv-status-dot is-green" aria-hidden="true" />绿色已总结</span><span className="zv-legend-item"><span className="zv-status-dot is-red" aria-hidden="true" />红色异常未总结/失败</span><span className="zv-legend-item"><span className="zv-status-dot is-gray" aria-hidden="true" />灰色未总结</span>。</div>
             </div>
           </div>
           {courseError && !needLogin ? (
@@ -1176,23 +1477,16 @@ export function ZcmuPanel({ startSummary, openSession }) {
                 </option>
               ))}
             </select>
-            <select
-              className="zv-input zv-select"
+            <LessonSelect
+              lessons={lessons}
               value={lessonId}
-              onChange={(event) => setLessonId(event.target.value)}
+              onChange={setLessonId}
               disabled={!lessons.length}
-              aria-label="选择节次"
-            >
-              <option value="">{loadingLessons ? '节次加载中…' : '选择节次'}</option>
-              {lessons.map((l) => (
-                <option key={l.courseId} value={l.courseId}>
-                  {l.begin} · 第{l.leti}节 · {l.room}
-                  {l.hasPpt ? ' · 有PPT切片' : ''}
-                </option>
-              ))}
-            </select>
-            <button type="button" className="zv-btn zv-btn-primary" onClick={startLesson} disabled={!selectedLesson}>
-              生成这堂课的复习笔记
+              loading={loadingLessons}
+              getRecord={(id) => itemById.get(String(id)) || null}
+            />
+            <button type="button" className="zv-btn zv-btn-primary" onClick={startLesson} disabled={!selectedLesson || jobRunning || jobStarting}>
+              {jobRunning ? '自动总结运行中…' : jobStarting ? '正在启动…' : '自动总结这堂课'}
             </button>
           </div>
           <div className="zv-gen-row">
@@ -1216,12 +1510,12 @@ export function ZcmuPanel({ startSummary, openSession }) {
           <div className="zv-batch-row">
             <button
               type="button"
-              className="zv-btn"
+              className="zv-btn zv-btn-primary"
               onClick={startCourseBatch}
-              disabled={!selectedCourse || !lessons.length || loadingLessons || !batchTargets.length}
-              title="为当前课程一次生成所选版本的所有节次笔记（默认跳过已有对应版本的节次；新开一个会话）"
+              disabled={!selectedCourse || !lessons.length || loadingLessons || !batchTargets.length || jobRunning || jobStarting}
+              title="一键自动处理当前课程所选版本的所有目标节次；无需发送提示词，每完成一节立即保存，默认跳过已有对应版本的节次"
             >
-              生成整门课所有节次
+              {jobRunning ? '自动总结运行中…' : jobStarting ? '正在启动…' : '一键自动总结整门课'}
             </button>
             <label
               className="zv-check"
@@ -1238,7 +1532,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
             {selectedCourse && lessons.length ? (
               <span className="zv-batch-hint">
                 {batchTargets.length
-                  ? `将处理 ${batchTargets.length} 节${batchSkipped ? `，跳过已完成 ${batchSkipped} 节` : ''}`
+                  ? `将处理 ${batchTargets.length} 节${batchSkipped ? `，跳过已完成 ${batchSkipped} 节` : ''} · 每节独立保存，完成后可直接打开`
                   : `全部 ${lessons.length} 节都已有所选版本；勾选「已有对应版本的节次也重新生成」后可全部重做`}
               </span>
             ) : null}
@@ -1254,9 +1548,10 @@ export function ZcmuPanel({ startSummary, openSession }) {
           {selectedLesson ? (
             <div className="zv-pick-meta">
               {selectedLesson.courseName} · {selectedLesson.begin}（第{selectedLesson.leti}节）· {selectedLesson.room}
-              {hasVersion(itemById.get(String(selectedLesson.courseId)), genMode)
-                ? ` · 已生成${GEN_MODES.find((m) => m.key === genMode)?.label || ''}`
-                : ''}
+              {(() => {
+                const record = itemById.get(String(selectedLesson.courseId))
+                return record ? ` · ${lessonStatusText(record)}${record.sourceText ? ` · 转写方式：${record.sourceText}` : ''}` : ' · 未总结'
+              })()}
             </div>
           ) : null}
         </div>
@@ -1340,8 +1635,8 @@ export function ZcmuPanel({ startSummary, openSession }) {
           const open = openFolders.has(group.key)
           const done = group.items.filter((x) => x.status === 'summarized').length
           const allCourseItems = exportCourseItems(group.name)
-          const fullCount = allCourseItems.filter((x) => String(x.summary || '').trim()).length
-          const briefCount = allCourseItems.filter((x) => String(x.conciseSummary || '').trim()).length
+          const fullCount = allCourseItems.filter((x) => x.hasSummary).length
+          const briefCount = allCourseItems.filter((x) => x.hasConcise).length
           const exportMode = exportModes[group.key] || 'full'
           const wordBusy = groupExporting === `${group.key}:word`
           return (
@@ -1413,6 +1708,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
                   {group.items.map((item) => {
                     const ds = dateStamp(item.beginText)
                     const preview = previewTextOf(item)
+                    const isCurrentJobItem = jobRunning && job.items?.some((entry) => entry.courseId === String(item.id) && entry.status === 'running')
                     const cardExpanded = expandedCards.has(item.id)
                     return (
                       <article key={item.id} className="zv-card" onClick={() => openDetail(item.id)}>
@@ -1450,7 +1746,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
                             </div>
                           ) : (
                             <p className="zv-card-summary zv-card-summary-empty">
-                              {item.error || (item.status === 'working' ? '正在准备材料…' : item.status === 'transcribed' ? '材料已就绪，等待写总结' : '还没有总结')}
+                              {item.error || (isCurrentJobItem || item.status === 'working' ? '正在自动准备材料并生成总结…' : item.status === 'transcribed' ? '材料已就绪，等待自动总结' : '还没有总结')}
                             </p>
                           )}
                           <div className="zv-card-foot">
@@ -1762,11 +2058,57 @@ const STYLES = `
 .zv-seg{color:var(--dsw-alias-label-secondary);white-space:pre-wrap;word-break:break-word}
 .zv-toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);padding:7px 14px;border-radius:999px;
   background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:12px;opacity:.94;z-index:5;max-width:80%}
+.zv-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.zv-legend-item{display:inline-flex;align-items:center;gap:4px;margin-left:6px;white-space:nowrap}
+.zv-lesson-select{position:relative;display:flex;flex:1 1 300px;min-width:0}
+.zv-select-trigger{display:flex;align-items:center;gap:8px;width:100%;height:34px;font-size:12.5px;text-align:left;cursor:pointer;min-width:0}
+.zv-select-trigger:disabled{opacity:.55;cursor:not-allowed}
+.zv-lesson-select.is-open .zv-select-trigger{border-color:var(--dsw-alias-brand-primary)}
+.zv-select-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.zv-option-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zv-select-caret{flex:none;font-size:10px;color:var(--dsw-alias-label-caption);transition:transform .15s}
+.zv-lesson-select.is-open .zv-select-caret{transform:rotate(180deg)}
+.zv-status-dot{flex:none;display:inline-block;width:8px;height:8px;border-radius:50%;vertical-align:middle}
+.zv-status-dot.is-green{background:#16a34a;box-shadow:0 0 0 2px rgba(22,163,74,.18)}
+.zv-status-dot.is-red{background:var(--dsw-alias-state-error-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-error-primary) 18%,transparent)}
+.zv-status-dot.is-gray{background:var(--dsw-alias-label-caption);opacity:.65;box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-label-caption) 15%,transparent)}
+.zv-lesson-menu{position:absolute;z-index:40;top:calc(100% + 4px);left:0;width:max(100%,560px);max-width:min(680px,calc(100vw - 40px));max-height:340px;overflow-y:auto;box-sizing:border-box;margin:0;padding:4px;list-style:none;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 10px 28px rgba(0,0,0,.18)}
+.zv-lesson-opt{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;font-size:12.5px;line-height:1.55;color:var(--dsw-alias-label-secondary);cursor:pointer;user-select:none}
+.zv-lesson-opt.is-active{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.zv-lesson-opt.is-selected{color:var(--dsw-alias-label-primary);font-weight:600}
+.zv-option-status{flex:none;display:inline-flex;align-items:center;margin-left:4px;padding-left:10px;border-left:1px solid var(--dsw-alias-border-l1)}
+.zv-job-wrap{flex:none;padding:4px max(24px,calc((100% - 1040px)/2)) 6px}
+.zv-job{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-left:4px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1)}
+.zv-job.has-failures{border-left-color:var(--dsw-alias-state-error-primary)}
+.zv-job-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.zv-job-title-wrap{min-width:0}
+.zv-job-kicker{font-size:10.5px;font-weight:700;letter-spacing:.12em;color:var(--dsw-alias-brand-primary)}
+.zv-job-title{margin:2px 0 0;font-size:13.5px;font-weight:600;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+.zv-job-actions{flex:none}
+.zv-gen-btn{height:28px;padding:0 10px;font-size:12px}
+.zv-job-progress-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.zv-job-progress{flex:1 1 200px;height:6px;border-radius:999px;overflow:hidden;background:var(--dsw-alias-border-l1)}
+.zv-job-progress-bar{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary);transition:width .25s}
+.zv-job-count{flex:none;font-size:11.5px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.zv-job-line{font-size:12px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.zv-job-error{font-size:12px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
+.zv-job-details{margin:0;font-size:11.5px;color:var(--dsw-alias-label-secondary);line-height:1.65}
+.zv-job-details summary{cursor:pointer;user-select:none;color:var(--dsw-alias-label-tertiary)}
+.zv-job-details ul{margin:4px 0 0;padding-left:18px}
+.zv-job-details li{margin:2px 0;overflow-wrap:anywhere}
+.zv-cost{display:flex;flex-direction:column;gap:5px;margin-top:2px;padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l1)}
+.zv-cost-total{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.zv-cost-total strong{font-size:17px;line-height:1.2;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.zv-cost-total em{font-style:normal;font-size:11px;color:var(--dsw-alias-state-error-primary)}
+.zv-cost-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:6px;font-size:11.5px;line-height:1.65;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.zv-cost-name{font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:2px}
+.zv-cost-note{margin-top:6px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-caption)}
 @media (max-width: 720px){
   .zv-head{padding:12px 14px 8px;flex-wrap:wrap}
   .zv-head-actions{width:100%}
   .zv-search{flex:1;width:auto}
-  .zv-top,.zv-detail,.zv-list,.zv-token-box,.zv-token-details,.zv-login-box,.zv-error,.zv-tabs{padding-left:14px;padding-right:14px}
+  .zv-top,.zv-detail,.zv-list,.zv-token-box,.zv-token-details,.zv-login-box,.zv-error,.zv-tabs,.zv-job-wrap{padding-left:14px;padding-right:14px}
+  .zv-lesson-menu{width:100%;max-width:calc(100vw - 28px)}
   .zv-token-box,.zv-token-details,.zv-login-box{margin-left:14px;margin-right:14px}
   .zv-detail-body{flex-direction:column}
   .zv-detail-side{width:100%}

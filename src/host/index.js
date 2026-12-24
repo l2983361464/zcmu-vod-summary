@@ -19,7 +19,6 @@ import {
 } from './cloud.js'
 import {
   formatTranscript,
-  formatSec,
   lessonMetaFromRaw,
   pickView,
   probeEnvironment,
@@ -30,10 +29,12 @@ import {
   subtitleSegments,
 } from './pipeline.js'
 import { parseMarkdown, groupNote, toneForTitle, renderStandaloneHtml } from '../client/note.js'
-import { cnDate, cnTime, listCourses, listLessons, fetchLessonRaw, fetchCoursesRaw } from './api.js'
+import { cnTime, listCourses, listLessons, fetchLessonRaw, fetchCoursesRaw } from './api.js'
+import { SummaryJobStore } from './summary-jobs.js'
+import { AutoSummaryRunner } from './auto-summary.js'
 
 export const name = 'zcmu-vod-summary'
-export const inject = ['tools', 'webServer']
+export const inject = ['tools', 'webServer', 'llm']
 
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const STATUS_TEXT = {
@@ -53,7 +54,17 @@ function sourceTextOf(record) {
 }
 
 function tidy(value, max = 100) {
-  return String(value ?? '').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+  const cleaned = String(value ?? '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .trim()
+    .slice(0, max)
+    .replace(/^\.+|\.+$/g, '')
+    .trim()
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(cleaned)) return ''
+  return cleaned
 }
 
 function lessonTimeKey(record) {
@@ -66,7 +77,7 @@ function lessonTimeKey(record) {
 
 function notePaths(notesDir, record) {
   const courseDir = tidy(record?.courseName || '未命名课程', 60) || '未命名课程'
-  const timeKey = lessonTimeKey(record)
+  const timeKey = tidy(lessonTimeKey(record), 80) || `第${Number(record?.letiNumber) || 0}节`
   const mdDir = join(notesDir, courseDir, 'md')
   const fullDir = join(notesDir, courseDir, '详细版')
   const briefDir = join(notesDir, courseDir, '精简版')
@@ -85,8 +96,46 @@ function notePaths(notesDir, record) {
   }
 }
 
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+
 function idOf(courseId) {
-  return String(courseId ?? '').trim()
+  const id = String(courseId ?? '').trim()
+  if (id && !ID_PATTERN.test(id)) throw new Error('记录 id 格式不合法')
+  return id
+}
+
+function stripPreviewMarkdown(value) {
+  return String(value ?? '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function previewOf(record) {
+  for (const source of [record?.summary, record?.conciseSummary]) {
+    const summary = String(source || '')
+    if (!summary) continue
+    const lines = summary.replace(/\r/g, '').split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^##\s+/.test(lines[i]) || !/一句话主题|主题|导读|概述|先记这一句/.test(lines[i])) continue
+      const body = []
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^#{1,6}\s+/.test(lines[j])) break
+        const text = lines[j].trim()
+        if (!text) {
+          if (body.length) break
+          continue
+        }
+        body.push(text)
+      }
+      const result = stripPreviewMarkdown(body.join(' '))
+      if (result) return result
+    }
+  }
+  return stripPreviewMarkdown(record?.summaryHead || record?.summary || record?.conciseSummary).slice(0, 180)
 }
 
 function resolveNoteFile(notesDir, record) {
@@ -323,10 +372,13 @@ export function apply(ctx, config = {}) {
   }
 
   // ----------------------------------------------------------- 记录格式 ---
-  function recordView(record) {
-    return {
+  function recordView(record, { full = false } = {}) {
+    const summary = String(record.summary ?? '')
+    const conciseSummary = String(record.conciseSummary ?? '')
+    const view = {
       id: record.id,
       courseId: record.courseId ?? record.id,
+      teclId: record.teclId ?? '',
       courseName: record.courseName ?? '',
       teacher: record.teacher ?? '',
       beginText: record.beginText ?? '',
@@ -342,15 +394,22 @@ export function apply(ctx, config = {}) {
       chars: Number(record.chars) || 0,
       segments: Number(record.segments) || 0,
       slidesCount: Number(record.slidesCount) || 0,
-      summary: record.summary ?? '',
-      conciseSummary: record.conciseSummary ?? '',
-      takeaways: Array.isArray(record.takeaways) ? record.takeaways : [],
-      summaryHead: String(record.summary || record.conciseSummary || '').replace(/\s+/g, ' ').slice(0, 140),
+      hasSummary: Boolean(summary.trim()),
+      hasConcise: Boolean(conciseSummary.trim()),
+      summaryPreview: previewOf(record),
+      summaryHead: String(summary || conciseSummary || '').replace(/\s+/g, ' ').slice(0, 140),
       error: record.error ?? '',
       sessionId: record.sessionId ?? '',
       filePath: resolveNoteFile(notesDir, record),
       createdAt: record.createdAt ?? '',
       updatedAt: record.updatedAt ?? '',
+    }
+    if (!full) return view
+    return {
+      ...view,
+      summary,
+      conciseSummary,
+      takeaways: Array.isArray(record.takeaways) ? record.takeaways : [],
     }
   }
 
@@ -418,13 +477,9 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  function lessonPrompt(record) {
-    const title = `${record.courseName || '云课堂'} ${record.beginText || ''} 第${record.letiNumber ?? ''}节`
-    return `请用 zcmu_vod 插件工具总结浙江中医药大学云课堂点播的这堂课：${title}（courseId=${record.id}）。先调用 zcmu_vod_prepare({ courseId: "${record.id}" }) 获取/转写本堂课内容，再按「单堂课复习笔记」结构写完整中文总结，最后调用 zcmu_vod_save({ id: "${record.id}", summary, takeaways }) 保存到「课堂总结」面板。`
-  }
-
   // ----------------------------------------------------------- 准备课堂 ---
   const inflight = new Map()
+  const prepareAudit = new Map()
 
   async function prepareLesson({ courseId, force = false, fast = false, sessionId = '', signal }) {
     const id = idOf(courseId)
@@ -436,11 +491,13 @@ export function apply(ctx, config = {}) {
       if (existing) {
         const stored = await readTranscript(id)
         if ((existing.summary || existing.conciseSummary) && existing.status === 'summarized' && stored) {
+          prepareAudit.set(id, { fresh: false, reused: true, source: existing.source ?? '', asr: null })
           return packet(existing, stored.segments ?? [], existing.slidesText ?? '', {
             note: '已有笔记，直接回放；要重新准备请传 force=true',
           })
         }
         if (existing.status === 'transcribed' && stored) {
+          prepareAudit.set(id, { fresh: false, reused: true, source: existing.source ?? '', asr: null })
           return packet(existing, stored.segments ?? [], existing.slidesText ?? '', {
             note: '复用了已准备好的课堂材料（尚未写总结）；请直接写总结并调用 zcmu_vod_save',
           })
@@ -461,7 +518,6 @@ export function apply(ctx, config = {}) {
       await store.upsert({
         ...seed,
         sessionId: sessionId || record?.sessionId || undefined,
-        ...(force ? { summary: '', conciseSummary: '', takeaways: [], filePath: '' } : {}),
       })
 
       try {
@@ -500,6 +556,7 @@ export function apply(ctx, config = {}) {
         let segments = []
         let source = 'none'
         let framesNote = ''
+        let cloudUsage = null
 
         if (subSegments.length > 0) {
           segments = subSegments
@@ -560,6 +617,12 @@ export function apply(ctx, config = {}) {
             })
             segments = cloudResult.segments
             source = 'cloud'
+            cloudUsage = {
+              provider: engineId,
+              model: cloudResult.model,
+              durationSec: Number(cloudResult.durationSec) || 0,
+              durationSource: cloudResult.durationSource || 'segments',
+            }
           }
         }
 
@@ -598,8 +661,10 @@ export function apply(ctx, config = {}) {
           slidesCount: slides.count,
           slidesText: slides.text,
           slidesDir: hasFrames ? framesDir : '',
+          asrUsage: cloudUsage || undefined,
           error: '',
         })
+        prepareAudit.set(id, { fresh: true, reused: false, source, asr: cloudUsage })
         return packet(record, segments, slides.text, { note: fast ? 'fast 模式：没有做语音转写，仅用课件材料' : '' })
       } catch (error) {
         if (id) {
@@ -849,6 +914,110 @@ export function apply(ctx, config = {}) {
     return { html: htmlTarget, docx: target }
   }
 
+  async function saveNote(args) {
+    const id = idOf(args.id)
+    await store.ensureLoaded()
+    const existing = store.get(id)
+    if (!existing) throw new Error(`没有这条记录：${id}（先调用 zcmu_vod_prepare 拿 id）`)
+    const summary = String(args.summary ?? '').trim()
+    const conciseSummary = String(args.conciseSummary ?? '').trim()
+    if (!summary && !conciseSummary) throw new Error('summary 和 conciseSummary 至少提供一个')
+    if (summary && summary.length < 20) throw new Error('详细版 summary 太短了，至少写 20 个字')
+    if (conciseSummary && conciseSummary.length < 20) throw new Error('精简版 conciseSummary 太短了，至少写 20 个字')
+    const takeaways = Array.isArray(args.takeaways)
+      ? args.takeaways.map((x) => String(x).trim()).filter(Boolean).slice(0, 12)
+      : existing.takeaways ?? []
+    const title = String(args.title ?? '').trim() || existing.title || `${existing.courseName || '云课堂'} ${existing.beginText || ''}`
+
+    const paths = notePaths(notesDir, existing)
+    const existingPath = resolveNoteFile(notesDir, existing)
+    const fullPath = paths.fullMd
+    const concisePath = paths.briefMd
+    const patch = { id, title, status: 'summarized', stage: '', error: '' }
+
+    if (summary) {
+      const content = summary.startsWith('#') ? summary : `# ${title}\n\n${summary}`
+      await atomicWrite(fullPath, content + '\n')
+      patch.summary = summary
+      patch.takeaways = takeaways
+      patch.filePath = fullPath
+    }
+    if (conciseSummary) {
+      const content = conciseSummary.startsWith('#') ? conciseSummary : `# ${title}（精简版）\n\n${conciseSummary}`
+      await atomicWrite(concisePath, content + '\n')
+      patch.conciseSummary = conciseSummary
+      if (!summary && !existingPath) patch.filePath = concisePath
+    }
+
+    // 先落库让面板可立即访问；Word/HTML 导出稍后完成，不阻塞逐节可见。
+    const record = await store.upsert(patch)
+    const artifactErrors = []
+    if (summary) {
+      try {
+        await writeNoteArtifacts(record, 'full', summary)
+      } catch (error) {
+        artifactErrors.push(`详细版 Word/HTML：${String(error?.message ?? error)}`)
+      }
+    }
+    if (conciseSummary) {
+      try {
+        await writeNoteArtifacts(record, 'brief', conciseSummary)
+      } catch (error) {
+        artifactErrors.push(`精简版 Word/HTML：${String(error?.message ?? error)}`)
+      }
+    }
+    if (artifactErrors.length) {
+      log.warn?.(`zcmu-vod-summary: 笔记已保存，但导出文件生成失败：${artifactErrors.join('；')}`)
+    }
+    return {
+      ok: true,
+      id,
+      title: record.title ?? '',
+      status: record.status,
+      filePath: resolveNoteFile(notesDir, record) || (summary ? fullPath : concisePath),
+      summaryChars: summary ? summary.length : Number(existing.summary?.length) || 0,
+      conciseChars: conciseSummary ? conciseSummary.length : Number(existing.conciseSummary?.length) || 0,
+      artifactErrors,
+    }
+  }
+
+  const summaryJobs = new SummaryJobStore(join(dataDir, 'summary-jobs.json'), { log })
+  const autoSummary = new AutoSummaryRunner({
+    ctx,
+    config,
+    log,
+    store,
+    jobs: summaryJobs,
+    prepareLesson,
+    prepareAudit,
+    readTranscript,
+    saveNote,
+  })
+
+  async function startAutoJob(body) {
+    if (autoSummary.getState().active) {
+      const error = new Error('已有自动总结任务正在运行，请等待完成或先取消当前任务')
+      error.status = 409
+      throw error
+    }
+    const teclId = String(body?.teclId ?? '').trim()
+    if (!teclId) {
+      const error = new Error('teclId 不能为空')
+      error.status = 400
+      throw error
+    }
+    const token = await getToken()
+    const lessons = await listLessons(teclId, token)
+    return autoSummary.start({
+      teclId,
+      courseName: String(body?.courseName ?? '').trim() || lessons[0]?.courseName || '',
+      lessons,
+      lessonIds: Array.isArray(body?.lessonIds) ? body.lessonIds : null,
+      mode: String(body?.mode ?? 'full').trim(),
+      regenerate: body?.regenerate === true,
+    })
+  }
+
   ctx.tools.register(
     defineTool({
       name: 'zcmu_vod_save',
@@ -873,78 +1042,19 @@ export function apply(ctx, config = {}) {
             filePath: { type: 'string', required: true },
             summaryChars: { type: 'integer', required: true },
             conciseChars: { type: 'integer', required: true },
+            artifactErrors: { type: 'array', required: true, items: { type: 'string' } },
           },
         },
         render: (_a, v) => {
           const parts = []
           if (v.summaryChars) parts.push(`详细版 ${v.summaryChars} 字`)
           if (v.conciseChars) parts.push(`精简版 ${v.conciseChars} 字`)
-          return textResult(`已保存：《${v.title || v.id}》${parts.join(' / ') || '0 字'} → ${v.filePath || '面板「课堂总结」'}`)
+          const warnings = v.artifactErrors?.length ? `\n导出提示：${v.artifactErrors.join('；')}` : ''
+          return textResult(`已保存：《${v.title || v.id}》${parts.join(' / ') || '0 字'} → ${v.filePath || '面板「课堂总结」'}${warnings}`)
         },
       },
       async execute(args) {
-        const id = idOf(args.id)
-        await store.ensureLoaded()
-        const existing = store.get(id)
-        if (!existing) throw new Error(`没有这条记录：${id}（先调用 zcmu_vod_prepare 拿 id）`)
-        const summary = String(args.summary ?? '').trim()
-        const conciseSummary = String(args.conciseSummary ?? '').trim()
-        if (!summary && !conciseSummary) throw new Error('summary 和 conciseSummary 至少提供一个')
-        if (summary && summary.length < 20) throw new Error('详细版 summary 太短了，至少写 20 个字')
-        if (conciseSummary && conciseSummary.length < 20) throw new Error('精简版 conciseSummary 太短了，至少写 20 个字')
-        const takeaways = Array.isArray(args.takeaways)
-          ? args.takeaways.map((x) => String(x).trim()).filter(Boolean).slice(0, 12)
-          : existing.takeaways ?? []
-        const title = String(args.title ?? '').trim() || existing.title || `${existing.courseName || '云课堂'} ${existing.beginText || ''}`
-
-        const paths = notePaths(notesDir, existing)
-        const existingPath = resolveNoteFile(notesDir, existing)
-        const fullPath = paths.fullMd
-        const concisePath = paths.briefMd
-        const patch = { id, title, status: 'summarized', stage: '', error: '' }
-
-        if (summary) {
-          const content = summary.startsWith('#') ? summary : `# ${title}\n\n${summary}`
-          await atomicWrite(fullPath, content + '\n')
-          patch.summary = summary
-          patch.takeaways = takeaways
-          patch.filePath = fullPath
-        }
-        if (conciseSummary) {
-          const content = conciseSummary.startsWith('#') ? conciseSummary : `# ${title}（精简版）\n\n${conciseSummary}`
-          await atomicWrite(concisePath, content + '\n')
-          patch.conciseSummary = conciseSummary
-          if (!summary && !existingPath) patch.filePath = concisePath
-        }
-
-        const record = await store.upsert(patch)
-        const artifactErrors = []
-        if (summary) {
-          try {
-            await writeNoteArtifacts(record, 'full', summary)
-          } catch (error) {
-            artifactErrors.push(`详细版 Word/HTML：${String(error?.message ?? error)}`)
-          }
-        }
-        if (conciseSummary) {
-          try {
-            await writeNoteArtifacts(record, 'brief', conciseSummary)
-          } catch (error) {
-            artifactErrors.push(`精简版 Word/HTML：${String(error?.message ?? error)}`)
-          }
-        }
-        if (artifactErrors.length) {
-          log.warn?.(`zcmu-vod-summary: 笔记已保存，但导出文件生成失败：${artifactErrors.join('；')}`)
-        }
-        return {
-          ok: true,
-          id,
-          title: record.title ?? '',
-          status: record.status,
-          filePath: resolveNoteFile(notesDir, record) || (summary ? fullPath : concisePath),
-          summaryChars: summary ? summary.length : Number(existing.summary?.length) || 0,
-          conciseChars: conciseSummary ? conciseSummary.length : Number(existing.conciseSummary?.length) || 0,
-        }
+        return saveNote(args)
       },
     }),
   )
@@ -1120,7 +1230,7 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
         try {
-          const health = await buildHealth(true)
+          const health = await buildHealth(false)
           await store.ensureLoaded()
           const probe = health.probe
           return sendJson(res, 200, {
@@ -1294,17 +1404,15 @@ export function apply(ctx, config = {}) {
           const url = new URL(req.url ?? '/zcmu-vod/library', 'http://localhost')
           const query = String(url.searchParams.get('q') ?? '').trim().toLowerCase()
           const all = store.list()
-          const items = query
+          const matched = query
             ? all.filter((x) =>
                 [x.title, x.courseName, x.teacher, x.summary, x.conciseSummary].some((s) => String(s ?? '').toLowerCase().includes(query)),
               )
             : all
           return sendJson(res, 200, {
             ok: true,
-            items: items.map((x) => {
-              const v = recordView(x)
-              return v
-            }),
+            items: all.map((x) => recordView(x)),
+            matches: query ? matched.map((x) => String(x.id)) : null,
           })
         } catch (error) {
           return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
@@ -1319,7 +1427,12 @@ export function apply(ctx, config = {}) {
       path: '/zcmu-vod/item',
       handler: async (req, res) => {
         const url = new URL(req.url ?? '/zcmu-vod/item', 'http://localhost')
-        const id = idOf(url.searchParams.get('id') ?? '')
+        let id = ''
+        try {
+          id = idOf(url.searchParams.get('id') ?? '')
+        } catch (error) {
+          return sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
         if (req.method === 'GET') {
           if (!id) return sendJson(res, 400, { ok: false, error: 'id required' })
           try {
@@ -1330,7 +1443,7 @@ export function apply(ctx, config = {}) {
             const formatted = stored ? formatTranscript(stored.segments ?? [], { maxChars: 40000 }) : null
             return sendJson(res, 200, {
               ok: true,
-              item: recordView(record),
+              item: recordView(record, { full: true }),
               transcript: stored
                 ? { source: stored.source ?? '', segments: (stored.segments ?? []).length, text: formatted?.text ?? '' }
                 : null,
@@ -1341,10 +1454,14 @@ export function apply(ctx, config = {}) {
         }
         if (req.method === 'DELETE') {
           if (!id) return sendJson(res, 400, { ok: false, error: 'id required' })
-          await store.ensureLoaded()
-          const removed = await store.remove(id)
-          await cleanupLesson(id)
-          return sendJson(res, 200, { ok: true, removed })
+          try {
+            await store.ensureLoaded()
+            const removed = await store.remove(id)
+            if (removed) await cleanupLesson(id)
+            return sendJson(res, 200, { ok: true, removed })
+          } catch (error) {
+            return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+          }
         }
         if (req.method === 'POST') {
           try {
@@ -1361,7 +1478,7 @@ export function apply(ctx, config = {}) {
             if (typeof body.sessionId === 'string' && body.sessionId) patch.sessionId = body.sessionId.slice(0, 100)
             if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 120)
             const record = await store.upsert(patch)
-            return sendJson(res, 200, { ok: true, item: recordView(record) })
+            return sendJson(res, 200, { ok: true, item: recordView(record, { full: true }) })
           } catch (error) {
             return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
           }
@@ -1370,6 +1487,47 @@ export function apply(ctx, config = {}) {
       },
     }),
   )
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/zcmu-vod/jobs',
+      handler: async (req, res) => {
+        try {
+          await autoSummary.initialize()
+          if (req.method === 'GET') {
+            return sendJson(res, 200, { ok: true, ...autoSummary.getState() })
+          }
+          if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+          const body = JSON.parse((await readBody(req)) || '{}')
+          const job = await startAutoJob(body)
+          return sendJson(res, 202, { ok: true, job })
+        } catch (error) {
+          return sendJson(res, Number(error?.status) || 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    }),
+  )
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/zcmu-vod/jobs/cancel',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+        try {
+          await autoSummary.initialize()
+          const body = JSON.parse((await readBody(req)) || '{}')
+          const cancelled = autoSummary.cancel(String(body.id ?? '') || '')
+          if (!cancelled) return sendJson(res, 409, { ok: false, error: '没有正在运行的自动总结任务' })
+          return sendJson(res, 200, { ok: true, ...autoSummary.getState() })
+        } catch (error) {
+          return sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    }),
+  )
+
 
   disposers.push(
     ctx.webServer.register({

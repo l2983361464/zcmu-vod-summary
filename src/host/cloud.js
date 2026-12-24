@@ -133,6 +133,11 @@ function seconds(ms) {
   return Number.isFinite(value) && value > 0 ? value / 1000 : 0
 }
 
+function segmentsDuration(segments) {
+  const end = Math.max(0, ...segments.map((item) => Number(item?.end) || 0))
+  return Number.isFinite(end) ? end : 0
+}
+
 function parseDashScopeResult(raw) {
   const segments = []
   const transcripts = Array.isArray(raw?.transcripts) ? raw.transcripts : []
@@ -205,7 +210,15 @@ async function transcribeDashScope({ settings, videoUrl, signal, timeoutMs, onPr
       const raw = await requestJson(success.transcription_url, { signal }, '读取阿里云百炼转写结果', { timeoutMs: 120000 })
       const segments = parseDashScopeResult(raw)
       if (!segments.length) throw new Error('阿里云百炼返回的转写结果为空。')
-      return { provider: 'dashscope', model, segments, text: segments.map((item) => item.text).join('\n') }
+      const reportedMs = Number(raw?.properties?.original_duration_in_milliseconds)
+      return {
+        provider: 'dashscope',
+        model,
+        segments,
+        durationSec: reportedMs > 0 ? reportedMs / 1000 : segmentsDuration(segments),
+        durationSource: reportedMs > 0 ? 'reported' : 'segments',
+        text: segments.map((item) => item.text).join('\n'),
+      }
     }
     if (status === 'FAILED' || status === 'CANCELED' || status === 'CANCELLED' || status === 'UNKNOWN') {
       const failed = (output.results ?? []).find((item) => item.subtask_status === 'FAILED')
@@ -312,7 +325,15 @@ async function transcribeTencent({ settings, videoUrl, signal, timeoutMs, onProg
       }
       if (!segments.length && data.Result) segments.push({ start: 0, end: 0, text: String(data.Result).trim() })
       if (!segments.length) throw new Error('腾讯云返回的转写结果为空。')
-      return { provider: 'tencent', model: engine, segments, text: segments.map((item) => item.text).join('\n') }
+      const reportedSec = Number(data.AudioDuration)
+      return {
+        provider: 'tencent',
+        model: engine,
+        segments,
+        durationSec: reportedSec > 0 ? reportedSec : segmentsDuration(segments),
+        durationSource: reportedSec > 0 ? 'reported' : 'segments',
+        text: segments.map((item) => item.text).join('\n'),
+      }
     }
     if (status === 3) throw new Error(`腾讯云转写失败：${data.ErrorMsg || data.StatusStr || '未知错误'}`)
     onProgress?.('waiting')

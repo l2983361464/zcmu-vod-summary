@@ -19,6 +19,7 @@ await esbuild.build({
   outfile: join(here, 'lib/index.js'),
   external: ['@deepseek-ai/*', 'node:*'],
   sourcemap: false,
+  minify: true,
   logLevel: 'warning',
   legalComments: 'none',
 })
@@ -47,6 +48,7 @@ await esbuild.build({
   outfile: join(here, 'lib/client.js'),
   external: ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/*'],
   sourcemap: false,
+  minify: true,
   logLevel: 'warning',
   legalComments: 'none',
   banner: { js: banner },

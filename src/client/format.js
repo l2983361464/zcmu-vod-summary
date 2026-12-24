@@ -1,13 +1,4 @@
 // 面板格式化小工具（参考 Limsanity/dsh-video-summary，MIT）
-export function formatClock(seconds) {
-  const value = Math.max(0, Math.round(Number(seconds) || 0))
-  const h = Math.floor(value / 3600)
-  const m = Math.floor((value % 3600) / 60)
-  const s = value % 60
-  const ss = String(s).padStart(2, '0')
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
-}
-
 export function formatWhen(iso) {
   if (!iso) return ''
   const date = new Date(iso)
@@ -58,4 +49,44 @@ export function dateStamp(beginText) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
   if (!m) return { md: '待定', day: '--' }
   return { md: `${m[2]}-${m[3]}`, day: m[3] }
+}
+
+export function formatDuration(seconds) {
+  const value = Math.max(0, Math.round(Number(seconds) || 0))
+  const h = Math.floor(value / 3600)
+  const m = Math.floor((value % 3600) / 60)
+  const s = value % 60
+  if (h > 0) return `${h}小时${String(m).padStart(2, '0')}分`
+  if (m > 0) return `${m}分${String(s).padStart(2, '0')}秒`
+  return `${s}秒`
+}
+
+export function formatCny(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '未计价'
+  if (n === 0) return '¥0.00'
+  if (n < 0.01) return `¥${n.toFixed(4)}`
+  return `¥${n.toFixed(2)}`
+}
+
+// 红：失败/异常未总结；绿：已总结且正文可用；灰：尚未执行或未完成（含进行中）。
+export function lessonTone(record) {
+  if (!record) return 'gray'
+  const hasNotes =
+    record.hasSummary !== undefined || record.hasConcise !== undefined
+      ? Boolean(record.hasSummary || record.hasConcise)
+      : Boolean(String(record.summary || record.conciseSummary || '').trim())
+  if (record.status === 'failed') return 'red'
+  if (record.status === 'summarized') return hasNotes ? 'green' : 'red'
+  if (record.status === 'transcribed' || record.status === 'working') return 'gray'
+  return hasNotes ? 'red' : 'gray'
+}
+
+export function lessonStatusText(record) {
+  const tone = lessonTone(record)
+  if (tone === 'green') return '已总结'
+  if (tone === 'red') return record?.status === 'failed' ? `异常未总结：${record.error || '上次失败'}` : '异常未总结：缺少正文'
+  if (record?.status === 'working') return '未总结：正在执行'
+  if (record?.status === 'transcribed') return '未总结：材料已准备'
+  return '未总结'
 }

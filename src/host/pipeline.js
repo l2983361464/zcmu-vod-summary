@@ -1,5 +1,5 @@
 // 环境探测、音频转写、抽帧、字幕格式化
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -133,14 +133,14 @@ for name in ('cublas', 'cudnn'):
         out[name] = False
 print(json.dumps(out))`
 
-export function probeEnvironment(config = {}) {
+export async function probeEnvironment(config = {}) {
   const ffmpegPath = config.ffmpegPath || 'ffmpeg'
   let ffmpegOk = false
   let ffmpegDetail = ''
   try {
-    const r = spawnSync(ffmpegPath, ['-version'], { encoding: 'utf8', timeout: 15000 })
-    ffmpegOk = r.status === 0
-    ffmpegDetail = r.status === 0 ? String(r.stdout || '').split(/\r?\n/)[0].slice(0, 120) : tail(r.stderr || r.error, 200)
+    const r = await spawnCapture(ffmpegPath, ['-version'], { timeoutMs: 15000 })
+    ffmpegOk = r.code === 0
+    ffmpegDetail = r.code === 0 ? String(r.stdout || '').split(/\r?\n/)[0].slice(0, 120) : tail(r.stderr || r.stdout, 200)
   } catch (error) {
     ffmpegDetail = String(error?.message ?? error)
   }
@@ -151,9 +151,9 @@ export function probeEnvironment(config = {}) {
   let pythonError = ''
   for (const candidate of candidates) {
     try {
-      const r = spawnSync(candidate, ['-c', PY_PROBE], { encoding: 'utf8', timeout: 30000 })
-      if (r.status !== 0) {
-        pythonError = tail(r.stderr || r.error, 300)
+      const r = await spawnCapture(candidate, ['-c', PY_PROBE], { timeoutMs: 30000 })
+      if (r.code !== 0) {
+        pythonError = tail(r.stderr || r.stdout || r.error, 300)
         continue
       }
       const parsed = JSON.parse(String(r.stdout || '').trim().split(/\r?\n/).pop())

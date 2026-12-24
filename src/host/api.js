@@ -8,10 +8,6 @@ export function cnTime(ms) {
   return d.toISOString().slice(0, 16).replace('T', ' ')
 }
 
-export function cnDate(ms) {
-  return cnTime(ms).slice(0, 10)
-}
-
 async function apiGet(path, token, { signal } = {}) {
   if (!token) throw new Error('尚未配置 ZCMU 登录 token：请在「课堂总结」面板粘贴 token，或设置环境变量 ZCMU_JWT_TOKEN。')
   let res
@@ -39,12 +35,7 @@ async function apiGet(path, token, { signal } = {}) {
 }
 
 export async function listCourses(token, opts = {}) {
-  const path =
-    '/mobile/union/vod_live_new?orgaIds=&courTransferFlag=&labeIds=' +
-    '&page.pageIndex=1&page.pageSize=100&page.orders[0].asc=false' +
-    '&page.orders[0].field=courBeginTime&courStatus=1'
-  const data = await apiGet(path, token, opts)
-  const records = data?.data?.records ?? []
+  const records = await fetchCoursesRaw(token, opts)
   return records.map((r) => ({
     teclId: r.teclId,
     name: String(r.subjName ?? ''),

@@ -1,7 +1,7 @@
 {
   "name": "dsh-zcmu-vod-summary",
-  "version": "0.1.0",
-  "description": "浙江中医药大学云课堂点播：选一节课生成单堂课复习笔记，并归档在侧栏面板里；数据与工具在宿主，桌面与 DSH Go 可共用同一份记录。",
+  "version": "0.2.0",
+  "description": "浙江中医药大学云课堂点播：一键自动逐节总结整门课、每节即时归档、转写方式与红绿灰状态标识、结束汇报云端费用；数据与工具在宿主，桌面与 DSH Go 共用同一份记录。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -30,7 +30,7 @@
     },
     "meta": {
       "title": "云课堂课堂总结",
-      "description": "浙江中医药大学云课堂点播：选一节课生成单堂课复习笔记，并归档在面板里"
+      "description": "浙江中医药大学云课堂点播：一键自动总结整门课，每节即时保存并可直接查看，汇报云端费用"
     },
     "client": {
       "platform": "web",
@@ -41,7 +41,8 @@
     }
   },
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node --test test/run.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.12"
@@ -51,7 +52,8 @@
     "@deepseek-ai/dsh-tools": ">=0.2.1-rc.1 <0.3.0"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.4"
   },
   "keywords": [
     "deepseek-harness",
