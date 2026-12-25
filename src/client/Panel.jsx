@@ -1008,7 +1008,8 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       `1. 立即用内置浏览器工具 ego_navigate 打开 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，让浏览器窗口直接显示云课堂登录页。账号、密码、验证码由用户本人只在浏览器页面中输入，你不要索取或复述。\n` +
       `2. 不要向用户提问或等待对话回复。页面打开后，在本次任务内用 ego_js 检查 sessionStorage 的键 jy-mobile-resourcemanage-ui_UserState；解析 JSON 取 token。若尚无 token，用 ego_wait({ ms: 2500 }) 等待后再查，持续轮询最多 10 分钟，直到用户登录成功。\n` +
       `3. 取到 token 后立即调用工具 zcmu_vod_set_token({ token: "<取到的 token>" }) 校验并保存；绝不要把 token 显示或写入回复。\n` +
-      `4. 保存成功后直接结束任务；若超时仍没有 token，保持浏览器窗口打开并简短记录超时，不要关闭登录页。`
+      `4. 只有确认 zcmu_vod_set_token 返回成功（ok:true）后，才自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
+      `5. 若超时仍没有 token，保持浏览器和登录页打开，简短记录超时，不要关闭。`
     const ok = await startLogin(prompt)
     if (!ok) {
       setLoginBusy(false)
