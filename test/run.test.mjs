@@ -25,6 +25,7 @@ import {
   versionsToGenerate,
 } from '../src/host/auto-summary.js'
 import { formatCny, lessonTone } from '../src/client/format.js'
+import { cleanBriefText, extractCardBrief, normalizeCardBrief } from '../src/shared/card-brief.js'
 
 const OFFPEAK = Date.parse('2026-12-24T14:00:00Z') // 北京时间周四 22:00
 const PEAK = Date.parse('2026-12-24T02:00:00Z') // 北京时间周四 10:00
@@ -130,6 +131,89 @@ test('课表状态：绿已总结、红异常或失败、灰未执行', () => {
   assert.equal(lessonTone({ status: 'summarized', hasSummary: false, hasConcise: false }), 'red')
   assert.equal(lessonTone({ status: 'failed', hasSummary: true, hasConcise: false }), 'red')
   assert.equal(lessonTone({ status: 'weird', hasSummary: false, hasConcise: false }), 'gray')
+})
+
+test('卡片小结：从精简版最高优先级提炼三条，清理 Markdown 与时间标记', () => {
+  const conciseSummary = [
+    '# 《软件工程》· 2026-11-02 13:55 第7节 分级精简版',
+    '',
+    '## 先记这一句',
+    '这堂课讲模块耦合与内聚。',
+    '',
+    '## ★★★ 非常重要（老师亲口明确说）',
+    '- **耦合设计原则**：应尽可能使用数据耦合，少用控制耦合，内容耦合完全不要使用。[06:16–07:07]',
+    '- **内聚与耦合的关系**：倡导高内聚、低耦合；内聚程度高，模块间耦合必然低。[19:40–19:45]',
+    '- **影响范围应放在控制范围之内**：C、D 结构中 D 更好。[36:37–42:14]',
+    '- 第四条不应进入右侧小结。',
+    '',
+    '## ★★ 重点',
+    '- 备用重点。',
+  ].join('\n')
+  const brief = extractCardBrief({ conciseSummary })
+  assert.equal(brief.version, 1)
+  assert.equal(brief.basis, 'concise')
+  assert.equal(brief.items.length, 3)
+  assert.equal(brief.items[0].text, '耦合设计原则：应尽可能使用数据耦合，少用控制耦合，内容耦合完全不要使用。')
+  assert.equal(brief.items[1].text, '内聚与耦合的关系：倡导高内聚、低耦合；内聚程度高，模块间耦合必然低。')
+  assert.ok(brief.items[2].text.startsWith('影响范围应放在控制范围之内：'))
+  assert.ok(brief.items.every((item) => !/\[\d|\*\*|^\s*-/m.test(item.text)))
+})
+
+test('卡片小结：详细版优先取老师强调，跳过纯标题并保留完整要点', () => {
+  const summary = [
+    '# 针灸推拿 · 复习笔记',
+    '## 核心知识点',
+    '### 一、交叉综合征',
+    '- 上交叉综合征表现为颈肩疼痛。',
+    '## 易错点',
+    '1. 把紧张肌群与薄弱肌群记混。',
+    '## 老师反复强调 / 考试提示',
+    '- 教材第76–79页内容需掌握（肌肉起止、功能、活动度）。',
+    '- 上、下交叉综合征是本课重点：肌肉失衡模式及临床应用。',
+    '- 治疗要“松解＋锻炼”结合，整条肌链处理，而非单点。',
+  ].join('\n')
+  const brief = extractCardBrief({ summary })
+  assert.equal(brief.basis, 'detailed')
+  assert.deepEqual(brief.items.map((item) => item.text), [
+    '教材第76–79页内容需掌握（肌肉起止、功能、活动度）。',
+    '上、下交叉综合征是本课重点：肌肉失衡模式及临床应用。',
+    '治疗要“松解＋锻炼”结合，整条肌链处理，而非单点。',
+  ])
+  const nested = extractCardBrief({
+    conciseSummary: [
+      '## ★★★ 非常重要',
+      '- **过程模型不能死板套用**：可以结合多个模型、随时变换，目标是在约定时间交付高质量软件。[34:40]–[35:13]',
+      '## ★★ 重点',
+      '- **四种已有模型回顾** [3:40]–[12:35]',
+      '  - 瀑布模型：阶段严格、文档驱动，回退困难。',
+      '  - 快速原型模型：通过建立原型明确需求。',
+      '- **喷泉模型（第五个）** [12:35]–[15:42]',
+      '  - 最适合面向对象开发，阶段之间没有明显界限。',
+    ].join('\n'),
+  })
+  assert.equal(nested.items.length, 3)
+  assert.ok(nested.items[1].text.startsWith('瀑布模型：'))
+  assert.ok(nested.items[2].text.startsWith('快速原型模型：'))
+  assert.ok(!nested.items.some((item) => /^四种已有模型回顾$/.test(item.text)))
+})
+
+test('卡片小结：单版只取对应正文；清洗时间与残缺标点；空记录不编造', () => {
+  assert.equal(cleanBriefText('**重点**：面向对象的时序图属于详细设计（[02:10]，转录作“持序图”）。'), '重点：面向对象的时序图属于详细设计（转录作“持序图”）。')
+  assert.equal(cleanBriefText('成绩构成（15:46–16:54）：期末笔试 60%。'), '成绩构成：期末笔试 60%。')
+  assert.deepEqual(extractCardBrief({}), { version: 1, basis: 'none', items: [] })
+  assert.deepEqual(extractCardBrief({ summary: '# 标题\n\n只有标题。' }).items, [])
+  const fromDetailed = extractCardBrief({
+    summary: '## 老师反复强调 / 考试提示\n- 重点公式必须掌握，并能说明每个符号的含义。\n- 做题时先判断条件是否成立，再代入计算。',
+    conciseSummary: '没有可识别分级标题的内容。',
+  })
+  assert.equal(fromDetailed.basis, 'detailed')
+  assert.equal(fromDetailed.items.length, 2)
+  assert.deepEqual(normalizeCardBrief({ items: [{ text: '  已保存的小结  ' }, { text: '' }, null] }), {
+    version: 1,
+    basis: 'stored',
+    items: [{ text: '已保存的小结' }],
+  })
+  assert.equal(normalizeCardBrief(null), null)
 })
 
 test('Store：并发写串行化、失败不污染内存且队列可恢复', async (t) => {

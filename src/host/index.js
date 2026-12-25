@@ -32,6 +32,7 @@ import { parseMarkdown, groupNote, toneForTitle, renderStandaloneHtml } from '..
 import { cnTime, listCourses, listLessons, fetchLessonRaw, fetchCoursesRaw } from './api.js'
 import { SummaryJobStore } from './summary-jobs.js'
 import { AutoSummaryRunner } from './auto-summary.js'
+import { extractCardBrief, normalizeCardBrief } from '../shared/card-brief.js'
 
 export const name = 'zcmu-vod-summary'
 export const inject = ['tools', 'webServer', 'llm']
@@ -397,6 +398,7 @@ export function apply(ctx, config = {}) {
       hasSummary: Boolean(summary.trim()),
       hasConcise: Boolean(conciseSummary.trim()),
       summaryPreview: previewOf(record),
+      cardBrief: normalizeCardBrief(record.cardBrief) || extractCardBrief({ summary, conciseSummary }),
       summaryHead: String(summary || conciseSummary || '').replace(/\s+/g, ' ').slice(0, 140),
       error: record.error ?? '',
       sessionId: record.sessionId ?? '',
@@ -948,6 +950,11 @@ export function apply(ctx, config = {}) {
       patch.conciseSummary = conciseSummary
       if (!summary && !existingPath) patch.filePath = concisePath
     }
+    // 只更新其中一版时，用刚写入的正文生成卡片小结，避免新旧内容混用。
+    patch.cardBrief = extractCardBrief({
+      summary: summary || existing.summary || '',
+      conciseSummary: conciseSummary || (summary ? '' : existing.conciseSummary || ''),
+    })
 
     // 先落库让面板可立即访问；Word/HTML 导出稍后完成，不阻塞逐节可见。
     const record = await store.upsert(patch)

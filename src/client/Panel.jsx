@@ -14,6 +14,7 @@ import {
   stageOf,
   statusOf,
 } from './format.js'
+import { extractCardBrief } from '../shared/card-brief.js'
 
 const FILTERS = [
   { key: 'all', label: '全部' },
@@ -658,8 +659,11 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const [cancelBusy, setCancelBusy] = useState(false)
   const [jobDismissed, setJobDismissed] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
+  const [, setBriefVersion] = useState(0)
   const pollRef = useRef(null)
   const loginPollRef = useRef(null)
+  const briefCacheRef = useRef(new Map())
+  const briefLoadingRef = useRef(new Set())
   const toastTimer = useRef(null)
   const queryRef = useRef('')
   queryRef.current = query
@@ -696,6 +700,36 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       return null
     }
   }, [])
+
+  // 兼容尚未返回 cardBrief 的旧宿主：按需读取完整笔记并在前端本地提炼，不写回、不调用模型。
+  useEffect(() => {
+    const pending = items.filter((item) => {
+      if (item.status !== 'summarized' || Array.isArray(item.cardBrief?.items)) return false
+      const id = String(item.id)
+      return !briefCacheRef.current.has(id) && !briefLoadingRef.current.has(id)
+    })
+    if (!pending.length) return undefined
+    let alive = true
+    for (const item of pending) briefLoadingRef.current.add(String(item.id))
+    Promise.allSettled(
+      pending.map(async (item) => {
+        const id = String(item.id)
+        try {
+          const data = await getJson(`/zcmu-vod/item?id=${encodeURIComponent(id)}`)
+          const brief = extractCardBrief(data.item || {})
+          briefCacheRef.current.set(id, brief)
+          return brief
+        } finally {
+          briefLoadingRef.current.delete(id)
+        }
+      }),
+    ).then((results) => {
+      if (alive && results.some((result) => result.status === 'fulfilled')) setBriefVersion((version) => version + 1)
+    })
+    return () => {
+      alive = false
+    }
+  }, [items])
 
   const loadCourses = useCallback(async () => {
     setLoadingCourses(true)
@@ -1755,6 +1789,10 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
                     const preview = previewTextOf(item)
                     const isCurrentJobItem = jobRunning && job.items?.some((entry) => entry.courseId === String(item.id) && entry.status === 'running')
                     const cardExpanded = expandedCards.has(item.id)
+                    const localBrief = briefCacheRef.current.get(String(item.id))
+                    const briefItems = Array.isArray(item.cardBrief?.items) ? item.cardBrief.items : localBrief?.items || []
+                    const briefPending = item.status === 'summarized' && !Array.isArray(item.cardBrief?.items) && !localBrief
+                    const briefEmptyText = item.error || (isCurrentJobItem || item.status === 'working' ? '正在自动总结，完成后会生成本节小结。' : item.status === 'transcribed' ? '材料已就绪，总结完成后会生成本节小结。' : briefPending ? '正在提炼本节小结…' : item.status === 'summarized' ? '此笔记暂未提炼出小结，点开查看正文。' : '总结完成后自动生成本节小结。')
                     return (
                       <article key={item.id} className="zv-card" onClick={() => openDetail(item.id)}>
                         <div className="zv-cover zv-cover-date" aria-hidden="true">
@@ -1764,7 +1802,6 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
                         <div className="zv-card-main">
                           <div className="zv-card-top">
                             <h2 className="zv-card-title">{item.title || item.courseName || '(无标题)'}</h2>
-                            <StatusBadge status={item.status} stage={item.stage} statusText={item.statusText} />
                           </div>
                           <div className="zv-card-sub">
                             <span>{item.courseName}</span>
@@ -1827,6 +1864,24 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
                             </span>
                           </div>
                         </div>
+                        <aside className="zv-card-brief" aria-label="本节小结">
+                          <div className="zv-card-brief-head">
+                            <span className="zv-card-brief-title">本节小结</span>
+                            <StatusBadge status={item.status} stage={item.stage} statusText={item.statusText} />
+                          </div>
+                          {briefItems.length ? (
+                            <ol className="zv-card-brief-list">
+                              {briefItems.map((point, index) => (
+                                <li key={`${item.id}-${index}`} className="zv-card-brief-item" title={point.text}>
+                                  <span className="zv-card-brief-idx" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+                                  <span className="zv-card-brief-text">{point.text}</span>
+                                </li>
+                              ))}
+                            </ol>
+                          ) : (
+                            <p className="zv-card-brief-empty">{briefEmptyText}</p>
+                          )}
+                        </aside>
                       </article>
                     )
                   })}
@@ -2011,6 +2066,20 @@ const STYLES = `
 .zv-card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0}
 .zv-card-stat{font-size:11px;color:var(--dsw-alias-label-caption)}
 .zv-card-actions{display:flex;gap:10px}
+.zv-card-brief{flex:0 0 286px;min-width:0;display:flex;flex-direction:column;gap:6px;padding:2px 2px 2px 13px;
+  border-left:1px solid var(--dsw-alias-border-l1);cursor:pointer}
+.zv-card-brief-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:20px}
+.zv-card-brief-title{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--dsw-alias-brand-primary);white-space:nowrap}
+.zv-card-brief-title::before{content:"";width:3px;height:11px;border-radius:2px;background:var(--dsw-alias-brand-primary)}
+.zv-card-brief-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px}
+.zv-card-brief-item{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.zv-card-brief-idx{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:16px;margin-top:1px;padding:0 3px;
+  box-sizing:border-box;border-radius:4px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);
+  font-size:9px;line-height:1;font-weight:700;color:var(--dsw-alias-label-caption);font-variant-numeric:tabular-nums}
+.zv-card-brief-item:first-child .zv-card-brief-idx{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 42%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,var(--dsw-alias-bg-base))}
+.zv-card-brief-text{min-width:0;font-size:11px;line-height:1.48;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.zv-card-brief-empty{margin:0;font-size:11px;line-height:1.55;color:var(--dsw-alias-label-caption)}
 .zv-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;font-size:11px;line-height:20px;
   border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);
   background:var(--dsw-alias-bg-base);white-space:nowrap}
@@ -2154,6 +2223,11 @@ const STYLES = `
 .zv-cost-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:6px;font-size:11.5px;line-height:1.65;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .zv-cost-name{font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:2px}
 .zv-cost-note{margin-top:6px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-caption)}
+@media (max-width: 900px){
+  .zv-card{flex-wrap:wrap}
+  .zv-card-main{flex:1 1 calc(100% - 94px)}
+  .zv-card-brief{flex:1 1 100%;margin-top:2px;padding:8px 0 0;border-left:0;border-top:1px dashed var(--dsw-alias-border-l1)}
+}
 @media (max-width: 720px){
   .zv-head{padding:12px 14px 8px;flex-wrap:wrap}
   .zv-head-actions{width:100%}
