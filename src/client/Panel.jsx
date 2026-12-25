@@ -1642,7 +1642,13 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
           <div className="zv-pick-head">
             <div>
               <div className="zv-pick-title">选择课程与节次</div>
-              <div className="zv-pick-sub">选课程 → 选节次 → 自动生成笔记。点击后由插件逐节准备、总结并保存，无需发送提示词；每完成一节即可在下方笔记库直接打开。课表节次选项末尾的圆点：<span className="zv-legend-item"><span className="zv-status-dot is-green" aria-hidden="true" />绿色已总结</span><span className="zv-legend-item"><span className="zv-status-dot is-red" aria-hidden="true" />红色异常未总结/失败</span><span className="zv-legend-item"><span className="zv-status-dot is-gray" aria-hidden="true" />灰色未总结</span>。</div>
+              <div className="zv-pick-sub">选课程 → 选节次 → 自动生成笔记。插件会逐节生成并保存，每完成一节即可在下方笔记库直接打开，无需发送提示词。</div>
+              <div className="zv-pick-legend" aria-label="节次状态说明">
+                <span className="zv-pick-legend-label">节次圆点：</span>
+                <span className="zv-legend-item"><span className="zv-status-dot is-green" aria-hidden="true" />绿色：已总结</span>
+                <span className="zv-legend-item"><span className="zv-status-dot is-red" aria-hidden="true" />红色：异常未总结/失败</span>
+                <span className="zv-legend-item"><span className="zv-status-dot is-gray" aria-hidden="true" />灰色：未总结</span>
+              </div>
             </div>
           </div>
           {courseError && !needLogin ? (
@@ -2082,6 +2088,8 @@ const STYLES = `
 .zv-engine-hint{font-size:10.5px;color:var(--dsw-alias-label-caption);line-height:1.5}
 .zv-pick-title{font-size:13.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .zv-pick-sub{font-size:11.5px;color:var(--dsw-alias-label-tertiary);margin-top:2px}
+.zv-pick-legend{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;margin-top:5px;font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-tertiary)}
+.zv-pick-legend-label{white-space:nowrap;font-weight:600;color:var(--dsw-alias-label-secondary)}
 .zv-pick-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .zv-pick-row .zv-select{flex:1 1 220px}
 .zv-gen-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -2308,7 +2316,7 @@ const STYLES = `
 .zv-toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);padding:7px 14px;border-radius:999px;
   background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:12px;opacity:.94;z-index:5;max-width:80%}
 .zv-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.zv-legend-item{display:inline-flex;align-items:center;gap:4px;margin-left:6px;white-space:nowrap}
+.zv-legend-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .zv-lesson-select{position:relative;display:flex;flex:1 1 300px;min-width:0}
 .zv-select-trigger{display:flex;align-items:center;gap:8px;width:100%;height:34px;font-size:12.5px;text-align:left;cursor:pointer;min-width:0}
 .zv-select-trigger:disabled{opacity:.55;cursor:not-allowed}
