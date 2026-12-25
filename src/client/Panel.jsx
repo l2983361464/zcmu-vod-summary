@@ -332,7 +332,7 @@ function EngineSettings({ onSaved }) {
   )
 }
 
-function TokenBox({ onSaved }) {
+function TokenBox({ onSaved, accountId = '', createNew = false }) {
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -353,7 +353,7 @@ function TokenBox({ onSaved }) {
       await getJson('/zcmu-vod/token', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token, nonce: challenge.nonce }),
+        body: JSON.stringify({ token, nonce: challenge.nonce, ...(createNew ? { createNew: true } : accountId ? { accountId } : {}) }),
       })
       setValue('')
       setOk('token 已保存并校验通过')
@@ -659,7 +659,10 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const [cancelBusy, setCancelBusy] = useState(false)
   const [jobDismissed, setJobDismissed] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
+  const [switchingAccount, setSwitchingAccount] = useState('')
+  const [accountState, setAccountState] = useState({ activeId: '', max: 5, accounts: [] })
   const [, setBriefVersion] = useState(0)
+  const loginIntentRef = useRef(null)
   const pollRef = useRef(null)
   const loginPollRef = useRef(null)
   const briefCacheRef = useRef(new Map())
@@ -756,6 +759,13 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     try {
       const data = await getJson('/zcmu-vod/health')
       setHealth(data)
+      if (data?.accounts && Array.isArray(data.accounts.accounts)) {
+        setAccountState({
+          activeId: String(data.accounts.activeId || ''),
+          max: Number(data.accounts.max) || 5,
+          accounts: data.accounts.accounts,
+        })
+      }
       if (data?.token?.ok) return { health: data, coursesOk: await loadCourses() }
       setCourses([])
       setCourseId('')
@@ -1034,14 +1044,33 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     }
   }
 
-  const beginBrowserLogin = async () => {
+  const beginBrowserLogin = async ({ createNew = false } = {}) => {
     if (loginBusy) return
+    if (jobRunning) {
+      showToast('自动总结任务进行中，暂不能切换或新增账号；请等任务完成或取消。')
+      return
+    }
+    if (createNew && accountState.accounts.length >= (accountState.max || 5)) {
+      showToast(`最多保存 ${accountState.max || 5} 个云课堂账号。`)
+      return
+    }
+    const activeId = accountState.activeId
+    const beforeCount = accountState.accounts.length
+    loginIntentRef.current = { createNew, beforeCount }
     setLoginBusy(true)
+    const saveArgs = createNew
+      ? '{ token: "<取到的 token>", createNew: true }'
+      : activeId
+        ? `{ token: "<取到的 token>", accountId: ${JSON.stringify(activeId)} }`
+        : '{ token: "<取到的 token>" }'
+    const accountRule = createNew
+      ? '本次目标是添加一个新账号。如果浏览器自动用已保存的旧账号进入了点播页，请先在云课堂或统一认证页面退出旧账号，直到出现登录页，再登录要新增的另一个账号；若重复登录同一个账号，插件只会切换过去，不会重复保存。'
+      : '本次目标是重新登录/更新当前选中的账号，请确认浏览器里登录的是同一个账号。'
     const prompt =
-      `请立即完成浙江中医药大学云课堂的登录。用户已经点击了「在浏览器中登录」，不需要用户再发消息；请不要把任务当作草稿等待确认。\n` +
+      `请立即完成浙江中医药大学云课堂的登录。用户已经点击了对应按钮，不需要用户再发消息；请不要把任务当作草稿等待确认。${accountRule}\n` +
       `1. 立即用内置浏览器工具 ego_navigate 打开 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，让浏览器窗口直接显示云课堂登录页。账号、密码、验证码由用户本人只在浏览器页面中输入，你不要索取或复述。\n` +
       `2. 不要向用户提问或等待对话回复。页面打开后，在本次任务内用 ego_js 检查 sessionStorage 的键 jy-mobile-resourcemanage-ui_UserState；解析 JSON 取 token。若尚无 token，用 ego_wait({ ms: 2500 }) 等待后再查，持续轮询最多 10 分钟，直到用户登录成功。\n` +
-      `3. 取到 token 后立即调用工具 zcmu_vod_set_token({ token: "<取到的 token>" }) 校验并保存；绝不要把 token 显示或写入回复。\n` +
+      `3. 取到 token 后立即调用工具 zcmu_vod_set_token(${saveArgs}) 校验并保存到指定账号槽位；绝不要把 token 显示或写入回复。\n` +
       `4. 只有确认 zcmu_vod_set_token 返回成功（ok:true）后，才自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
       `5. 若超时仍没有 token，保持浏览器和登录页打开，简短记录超时，不要关闭。`
     const ok = await startLogin(prompt)
@@ -1050,7 +1079,11 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       showToast('无法启动后台登录流程，请确认 DSH 会话服务正常后重试。')
       return
     }
-    showToast('登录流程已自动启动，正在打开云课堂登录页；请直接在浏览器中登录，成功后本面板会自动刷新。')
+    showToast(
+      createNew
+        ? '正在添加云课堂账号：浏览器将自动打开登录页，请登录要新增的另一个账号；如果显示的是旧账号，请先退出旧账号。'
+        : '登录流程已自动启动，正在打开云课堂登录页；请直接在浏览器中登录，成功后本面板会自动刷新。',
+    )
     stopLoginWatch()
     const startedAt = Date.now()
     let checking = false
@@ -1058,7 +1091,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       if (Date.now() - startedAt > 10 * 60 * 1000) {
         stopLoginWatch()
         setLoginBusy(false)
-        showToast('等待登录超时，请重新点击「在浏览器中登录」。')
+        showToast('等待登录超时，请重新点击对应的登录按钮。')
         return
       }
       if (checking || document.visibilityState === 'hidden') return
@@ -1068,12 +1101,51 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
         if (result?.coursesOk) {
           stopLoginWatch()
           setLoginBusy(false)
-          showToast('云课堂登录成功，token 已自动保存，课程列表已刷新。')
+          const intent = loginIntentRef.current || {}
+          const nextCount = result.health?.accounts?.accounts?.length ?? accountState.accounts.length
+          if (intent.createNew && nextCount > (intent.beforeCount || 0)) {
+            showToast(`新账号已保存并切换为当前账号（共保存 ${nextCount} 个登录态），课程列表已刷新。`)
+          } else if (intent.createNew) {
+            showToast('这个账号已经保存过，已切换过去，没有重复添加。若要新增另一个账号，请先在浏览器退出旧账号，再点「添加账号」。')
+          } else {
+            showToast('云课堂登录成功，账号登录态已更新，其他已保存账号保持不变。')
+          }
+          loginIntentRef.current = null
         }
       } finally {
         checking = false
       }
     }, 2500)
+  }
+
+  const switchAccount = async (id, label) => {
+    if (!id || id === accountState.activeId || switchingAccount || loginBusy) return
+    if (jobRunning) {
+      showToast('自动总结任务进行中，暂不能切换账号；请等任务完成或取消。')
+      return
+    }
+    stopLoginWatch()
+    setSwitchingAccount(id)
+    try {
+      const data = await getJson('/zcmu-vod/accounts/active', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      setAccountState(data.accounts)
+      setTokenInvalid(false)
+      setCourseError('')
+      setCourses([])
+      setCourseId('')
+      setLessons([])
+      setLessonId('')
+      const result = await refreshHealth()
+      showToast(result?.coursesOk ? `已切换到「${label}」，课程列表已刷新。` : `已切换到「${label}」，该账号需要重新登录。`)
+    } catch (err) {
+      showToast(`切换账号失败：${String(err?.message ?? err)}`)
+    } finally {
+      setSwitchingAccount('')
+    }
   }
 
   const openDetail = useCallback(async (id) => {
@@ -1281,6 +1353,10 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   }
 
   const needLogin = Boolean(tokenInvalid || (health && health.token && !health.token.ok))
+  const savedAccounts = accountState.accounts
+  const activeAccount = savedAccounts.find((account) => account.id === accountState.activeId) || null
+  const activeAccountLabel = activeAccount?.label || ''
+  const switchLocked = Boolean(jobRunning || jobStarting || loginBusy || switchingAccount)
 
   if (detailId) {
     return (
@@ -1475,17 +1551,54 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
         </div>
       </header>
 
+      {health && savedAccounts.length ? (
+        <section className="zv-accounts" aria-label="云课堂账号">
+          <span className="zv-accounts-label">云课堂账号</span>
+          <div className="zv-accounts-list" role="group" aria-label="选择当前使用的云课堂账号">
+            {savedAccounts.map((account) => {
+              const active = account.id === accountState.activeId
+              const invalid = active && Boolean(tokenInvalid)
+              return (
+                <button
+                  key={account.id}
+                  type="button"
+                  className={`zv-account-chip${active ? ' is-active' : ''}${invalid ? ' is-invalid' : ''}`}
+                  aria-pressed={active}
+                  title={active ? (invalid ? '当前账号登录态已过期，请重新登录' : '当前正在使用的账号') : '点击切换到这个账号（只影响云课堂接口，本地笔记共用）'}
+                  disabled={switchLocked || active}
+                  onClick={() => switchAccount(account.id, account.label)}
+                >
+                  <span className={`zv-status-dot ${invalid ? 'is-red' : active ? 'is-green' : 'is-gray'}`} aria-hidden="true" />
+                  <span>{account.label}</span>
+                  <span className="zv-account-role">{switchingAccount === account.id ? '切换中…' : invalid ? '需重新登录' : active ? '当前' : '已保存'}</span>
+                </button>
+              )
+            })}
+          </div>
+          <button
+            type="button"
+            className="zv-btn zv-account-add"
+            onClick={() => beginBrowserLogin({ createNew: true })}
+            disabled={switchLocked || savedAccounts.length >= (accountState.max || 5)}
+            title={savedAccounts.length >= (accountState.max || 5) ? `最多保存 ${accountState.max || 5} 个账号` : '再登录并保存另一个云课堂账号，不覆盖已保存账号'}
+          >
+            {loginBusy && loginIntentRef.current?.createNew ? '等待新账号登录中…' : '＋ 添加账号'}
+          </button>
+          <span className="zv-accounts-hint">手动切换；本地笔记库共用，自动总结运行期间锁定账号</span>
+        </section>
+      ) : null}
+
       {health && needLogin ? (
         <div className="zv-login-box">
           <div className="zv-login-main">
-            <div className="zv-login-title">需要登录云课堂</div>
+            <div className="zv-login-title">{activeAccountLabel ? `需要登录云课堂 · ${activeAccountLabel}` : '需要登录云课堂'}</div>
             <div className="zv-login-hint">
-              登录态尚未配置或已过期。点击「在浏览器中登录」后会自动打开云课堂登录页，不需要你发送对话消息或按回车；你只需要在浏览器窗口中完成登录，token 会自动保存并刷新本面板。
+              {savedAccounts.length > 1 ? '当前选中的账号登录态已过期或尚未完成登录。可以直接切换到其他已保存账号，或在下方重新登录当前账号。' : '登录态尚未配置或已过期。点击「在浏览器中登录」后会自动打开云课堂登录页，不需要你发送对话消息或按回车；你只需要在浏览器窗口中完成登录，token 会自动保存并刷新本面板。'}
             </div>
           </div>
           <div className="zv-login-actions">
-            <button type="button" className="zv-btn zv-btn-primary" onClick={beginBrowserLogin} disabled={loginBusy}>
-              {loginBusy ? '等待浏览器登录中…' : '在浏览器中登录'}
+            <button type="button" className="zv-btn zv-btn-primary" onClick={() => beginBrowserLogin()} disabled={loginBusy || jobRunning}>
+              {loginBusy && !loginIntentRef.current?.createNew ? '等待浏览器登录中…' : activeAccountLabel ? '重新登录当前账号' : '在浏览器中登录'}
             </button>
             <button
               type="button"
@@ -1503,18 +1616,18 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
           </div>
           <details className="zv-token-details zv-token-fallback">
             <summary>手动粘贴 token（备用，一般不需要）</summary>
-            <TokenBox onSaved={tokenSaved} />
+            <TokenBox onSaved={tokenSaved} accountId={accountState.activeId} />
           </details>
         </div>
       ) : health ? (
         <details className="zv-token-details">
-          <summary>云课堂：已登录（点开可重新登录 / 手动 token）</summary>
+          <summary>云课堂：已登录{activeAccountLabel ? ` · 当前「${activeAccountLabel}」` : ''}（点开可重新登录当前账号 / 手动 token）</summary>
           <div className="zv-login-actions zv-login-actions--inline">
-            <button type="button" className="zv-btn" onClick={beginBrowserLogin} disabled={loginBusy}>
-              {loginBusy ? '等待浏览器登录中…' : '在浏览器中重新登录'}
+            <button type="button" className="zv-btn" onClick={() => beginBrowserLogin()} disabled={loginBusy || jobRunning}>
+              {loginBusy && !loginIntentRef.current?.createNew ? '等待浏览器登录中…' : '重新登录当前账号'}
             </button>
           </div>
-          <TokenBox onSaved={tokenSaved} />
+          <TokenBox onSaved={tokenSaved} accountId={accountState.activeId} />
         </details>
       ) : null}
 
@@ -2000,6 +2113,22 @@ const STYLES = `
 .zv-token-details summary:before{content:"▸ ";color:var(--dsw-alias-label-caption)}
 .zv-token-details[open] summary:before{content:"▾ "}
 .zv-token-details .zv-token-form{margin-top:6px}
+.zv-accounts{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px max(24px,calc((100% - 1040px)/2)) 8px;padding:8px 12px;
+  border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1)}
+.zv-accounts-label{flex:none;font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+.zv-accounts-list{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 1 auto;min-width:0}
+.zv-account-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;
+  background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}
+.zv-account-chip:hover:not(:disabled){border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
+.zv-account-chip.is-active{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);font-weight:600;cursor:default}
+.zv-account-chip.is-invalid{border-color:var(--dsw-alias-state-error-primary)}
+.zv-account-chip:disabled{opacity:.6;cursor:not-allowed}
+.zv-account-chip.is-active:disabled{opacity:1}
+.zv-account-role{font-size:10px;font-weight:500;color:var(--dsw-alias-label-caption)}
+.zv-account-chip.is-active .zv-account-role{color:var(--dsw-alias-brand-primary);font-weight:700}
+.zv-account-chip.is-invalid .zv-account-role{color:var(--dsw-alias-state-error-primary)}
+.zv-account-add{height:28px;padding:0 10px;font-size:11.5px;flex:none}
+.zv-accounts-hint{flex-basis:100%;font-size:10.5px;line-height:1.5;color:var(--dsw-alias-label-caption)}
 .zv-login-box{flex:none;margin:2px max(24px,calc((100% - 1040px)/2)) 8px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);
   border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:8px}
 .zv-login-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
@@ -2234,7 +2363,7 @@ const STYLES = `
   .zv-search{flex:1;width:auto}
   .zv-top,.zv-detail,.zv-list,.zv-token-box,.zv-token-details,.zv-login-box,.zv-error,.zv-tabs,.zv-job-wrap{padding-left:14px;padding-right:14px}
   .zv-lesson-menu{width:100%;max-width:calc(100vw - 28px)}
-  .zv-token-box,.zv-token-details,.zv-login-box{margin-left:14px;margin-right:14px}
+  .zv-token-box,.zv-token-details,.zv-login-box,.zv-accounts{margin-left:14px;margin-right:14px}
   .zv-detail-body{flex-direction:column}
   .zv-detail-side{width:100%}
   .zv-cover{width:64px}

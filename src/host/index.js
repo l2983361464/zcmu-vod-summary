@@ -33,6 +33,7 @@ import { cnTime, listCourses, listLessons, fetchLessonRaw, fetchCoursesRaw } fro
 import { SummaryJobStore } from './summary-jobs.js'
 import { AutoSummaryRunner } from './auto-summary.js'
 import { extractCardBrief, normalizeCardBrief } from '../shared/card-brief.js'
+import { AccountStore, MAX_ACCOUNTS } from './accounts.js'
 
 export const name = 'zcmu-vod-summary'
 export const inject = ['tools', 'webServer', 'llm']
@@ -196,28 +197,36 @@ export function apply(ctx, config = {}) {
   const docxScript = fileURLToPath(new URL('./docx_export.py', import.meta.url))
 
   const store = new Store(join(dataDir, 'library.json'), { log })
+  const accountStore = new AccountStore({ file: join(dataDir, 'accounts.json'), mirrorFile: tokenFile, log })
   const transcriptDir = join(dataDir, 'transcripts')
   const slidesDir = join(dataDir, 'slides')
   const workRoot = join(dataDir, 'work')
 
-  // ------------------------------------------------------------ token ---
+  // --------------------------------------------------- 多账号登录态 ---
   async function getToken() {
     if (config.token) return String(config.token).trim()
     if (process.env.ZCMU_JWT_TOKEN) return String(process.env.ZCMU_JWT_TOKEN).trim()
-    try {
-      return (await readFile(tokenFile, 'utf8')).trim()
-    } catch {
-      return ''
-    }
+    return accountStore.activeToken()
   }
 
-  async function saveToken(token) {
-    await mkdir(dataDir, { recursive: true })
-    await writeFile(tokenFile, token, { encoding: 'utf8', mode: 0o600 })
+  async function saveToken(token, options = {}) {
+    return accountStore.saveToken({ token, accountId: options.accountId, createNew: options.createNew === true })
   }
 
   async function hasToken() {
     return Boolean(await getToken())
+  }
+
+  async function accountSnapshot() {
+    await accountStore.ensureLoaded()
+    return accountStore.snapshot()
+  }
+
+  function rejectAccountChangeDuringJob() {
+    if (!autoSummary.getState().active) return
+    const error = new Error('自动总结任务进行中，暂不能切换或新增账号；请等任务完成或取消后再切换')
+    error.status = 409
+    throw error
   }
 
   // 内置浏览器登录：面板领一次性 nonce → 云课堂页面把 token POST 回插件路由（带 CORS）
@@ -1176,9 +1185,11 @@ export function apply(ctx, config = {}) {
     defineTool({
       name: 'zcmu_vod_set_token',
       description:
-        '保存云课堂登录 token（兜底路径）。正常情况下面板「在浏览器中登录」会后台自动提交登录任务，agent 在登录页用内置浏览器完成登录后调用本工具校验并保存，无需用户再发消息或手动复制；不要把 token 显示或复述给用户。',
+        '保存云课堂登录 token。面板「在浏览器中登录」会后台自动提交登录任务，agent 在登录页用内置浏览器完成登录后调用本工具校验并保存，无需用户再发消息或手动复制。传入面板指定的 accountId 可更新该已保存账号，createNew=true 则新增账号并设为当前；不要把 token 显示或复述给用户。',
       parameters: {
         token: { type: 'string', required: true, description: '从 sessionStorage 的 jy-mobile-resourcemanage-ui_UserState 中解析出的 token' },
+        accountId: { type: 'string', description: '可选：面板指定的已保存账号 id（重新登录当前账号时传入）；省略则更新当前账号' },
+        createNew: { type: 'boolean', description: '可选：true 表示新增一个云课堂账号并设为当前；若该账号已保存则只切换过去，不重复保存' },
       },
       output: {
         schema: {
@@ -1194,9 +1205,20 @@ export function apply(ctx, config = {}) {
       async execute(args) {
         const token = String(args.token ?? '').trim()
         if (!token) throw new Error('token 不能为空')
+        const createNew = args.createNew === true
+        const accountId = String(args.accountId ?? '').trim()
+        await accountStore.ensureLoaded()
+        if (createNew) rejectAccountChangeDuringJob()
+        else if (accountId && accountId !== (await accountSnapshot()).activeId) rejectAccountChangeDuringJob()
         await fetchCoursesRaw(token)
-        await saveToken(token)
-        return { ok: true, hint: '云课堂登录 token 已保存并校验通过；回到「课堂总结」面板点「刷新状态」。' }
+        const saved = await saveToken(token, { accountId, createNew })
+        const hint =
+          saved.mode === 'created'
+            ? `新账号「${saved.account?.label}」已保存并设为当前账号（已保存 ${saved.accounts.accounts.length} 个登录态），面板会自动刷新。`
+            : saved.mode === 'existing'
+              ? `这个账号「${saved.account?.label}」之前已经保存过，已切换为当前账号，没有重复添加。`
+              : `账号「${saved.account?.label}」的登录态已更新，其他已保存账号不受影响；面板会自动刷新。`
+        return { ok: true, hint: `${hint}已在浏览器中校验通过；不要把 token 显示给用户。` }
       },
     }),
   )
@@ -1239,6 +1261,7 @@ export function apply(ctx, config = {}) {
         try {
           const health = await buildHealth(false)
           await store.ensureLoaded()
+          const accounts = await accountSnapshot()
           const probe = health.probe
           return sendJson(res, 200, {
             ok: true,
@@ -1251,6 +1274,7 @@ export function apply(ctx, config = {}) {
             hasModel: probe.hasModel,
             hfHome: probe.hfHome,
             token: { ok: health.token },
+            accounts,
             dataDir,
             notesDir,
             counts: {
@@ -1389,12 +1413,53 @@ export function apply(ctx, config = {}) {
               cors,
             )
           }
+          await accountStore.ensureLoaded()
+          if (body.createNew === true) rejectAccountChangeDuringJob()
+          else if (body.accountId && body.accountId !== (await accountSnapshot()).activeId) rejectAccountChangeDuringJob()
           await fetchCoursesRaw(token)
           clearLoginNonce()
-          await saveToken(token)
-          return sendJson(res, 200, { ok: true, hasToken: true }, cors)
+          const saved = await saveToken(token, { accountId: body.accountId, createNew: body.createNew === true })
+          return sendJson(res, 200, { ok: true, hasToken: true, account: saved.account, mode: saved.mode, accounts: saved.accounts }, cors)
         } catch (error) {
           return sendJson(res, 400, { ok: false, error: String(error?.message ?? error) }, cors)
+        }
+      },
+    }),
+  )
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/zcmu-vod/accounts/active',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+        try {
+          await autoSummary.initialize()
+          rejectAccountChangeDuringJob()
+          const body = JSON.parse((await readBody(req)) || '{}')
+          const accounts = await accountStore.setActive(body.id)
+          return sendJson(res, 200, { ok: true, accounts })
+        } catch (error) {
+          return sendJson(res, Number(error?.status) || 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    }),
+  )
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/zcmu-vod/accounts/remove',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+        try {
+          await autoSummary.initialize()
+          rejectAccountChangeDuringJob()
+          const body = JSON.parse((await readBody(req)) || '{}')
+          const result = await accountStore.remove(body.id)
+          return sendJson(res, 200, { ok: true, removed: result.removed, accounts: { activeId: result.activeId, max: result.max, accounts: result.accounts } })
+        } catch (error) {
+          return sendJson(res, Number(error?.status) || 400, { ok: false, error: String(error?.message ?? error) })
         }
       },
     }),

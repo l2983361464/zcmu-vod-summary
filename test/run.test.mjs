@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,6 +15,7 @@ import {
 } from '../src/host/billing.js'
 import { Store } from '../src/host/store.js'
 import { SummaryJobStore } from '../src/host/summary-jobs.js'
+import { AccountStore, labelFromToken, tokenSubject } from '../src/host/accounts.js'
 import {
   AutoSummaryRunner,
   buildSummaryRequest,
@@ -214,6 +215,90 @@ test('卡片小结：单版只取对应正文；清洗时间与残缺标点；�
     items: [{ text: '已保存的小结' }],
   })
   assert.equal(normalizeCardBrief(null), null)
+})
+
+function fakeToken(sub, suffix = 'a') {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub, iat: 1 })}.${suffix}`
+}
+
+test('多账号：旧 token 自动迁移，保存第二账号不覆盖第一个，可手动切换并分别更新', async (t) => {
+  const dir = await tempDir(t)
+  const file = join(dir, 'accounts.json')
+  const mirror = join(dir, 'token.txt')
+  const first = fakeToken('202512243102005', 'first')
+  const second = fakeToken('202599990101001', 'second')
+  const refreshedFirst = fakeToken('202512243102005', 'first-refreshed')
+  await writeFile(mirror, first, 'utf8')
+  let seq = 0
+  const store = new AccountStore({ file, mirrorFile: mirror, log: { warn() {} }, now: () => '2026-12-26T01:00:00.000Z', newId: () => `acc-${++seq}` })
+  assert.equal(tokenSubject(first), '202512243102005')
+  assert.equal(labelFromToken(first), '账号 2025…2005')
+  assert.equal(await store.activeToken(), first)
+  const migrated = store.snapshot()
+  assert.equal(migrated.accounts.length, 1)
+  assert.equal(migrated.activeId, 'acc-1')
+  assert.equal(migrated.accounts[0].label, '账号 2025…2005')
+  assert.ok(!JSON.stringify(migrated).includes(first))
+  assert.ok(!('token' in migrated.accounts[0]))
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).accounts.length, 1)
+
+  const added = await store.saveToken({ token: second, createNew: true })
+  assert.equal(added.mode, 'created')
+  assert.equal(added.accounts.accounts.length, 2)
+  assert.equal(added.activeId, 'acc-2')
+  assert.equal(await store.activeToken(), second)
+  assert.equal(await readFile(mirror, 'utf8'), second)
+  assert.ok(!JSON.stringify(added.accounts).includes(second))
+  const disk = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual(disk.accounts.map((account) => account.token), [first, second])
+
+  const switched = await store.setActive('acc-1')
+  assert.equal(switched.activeId, 'acc-1')
+  assert.equal(await store.activeToken(), first)
+  assert.equal(await readFile(mirror, 'utf8'), first)
+
+  const refreshed = await store.saveToken({ token: refreshedFirst, accountId: 'acc-1' })
+  assert.equal(refreshed.mode, 'updated')
+  assert.equal(refreshed.accounts.accounts.length, 2)
+  assert.equal(await store.activeToken(), refreshedFirst)
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).accounts.find((account) => account.id === 'acc-2').token, second)
+
+  const refreshedSecond = fakeToken('202599990101001', 'second-refreshed')
+  const duplicate = await store.saveToken({ token: refreshedSecond, createNew: true })
+  assert.equal(duplicate.mode, 'existing')
+  assert.equal(duplicate.accounts.accounts.length, 2)
+  assert.equal(duplicate.activeId, 'acc-2')
+  assert.equal(await store.activeToken(), refreshedSecond)
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).accounts.find((account) => account.id === 'acc-1').token, refreshedFirst)
+
+  const removed = await store.remove('acc-2')
+  assert.equal(removed.removed, true)
+  assert.equal(removed.accounts.length, 1)
+  assert.equal(removed.activeId, 'acc-1')
+  assert.equal(await store.activeToken(), refreshedFirst)
+})
+
+test('多账号：文件损坏停止写入，镜像仍可读取当前 token，且最多限制账号数量', async (t) => {
+  const dir = await tempDir(t)
+  const file = join(dir, 'accounts.json')
+  const mirror = join(dir, 'token.txt')
+  const first = fakeToken('202500000000001', 'one')
+  const second = fakeToken('202500000000002', 'two')
+  const third = fakeToken('202500000000003', 'three')
+  await writeFile(mirror, first, 'utf8')
+  let seq = 0
+  const limited = new AccountStore({ file, mirrorFile: mirror, log: { warn() {} }, max: 2, newId: () => `acc-${++seq}` })
+  await limited.saveToken({ token: second, createNew: true })
+  await assert.rejects(limited.saveToken({ token: third, createNew: true }), /最多保存 2 个/)
+  assert.equal((await limited.snapshot()).accounts.length, 2)
+
+  await writeFile(file, '{broken json', 'utf8')
+  const broken = new AccountStore({ file, mirrorFile: mirror, log: { warn() {} } })
+  await broken.ensureLoaded()
+  assert.equal(await broken.activeToken(), second)
+  await assert.rejects(broken.saveToken({ token: third, createNew: true }), /文件损坏/)
+  assert.equal(await readFile(file, 'utf8'), '{broken json')
 })
 
 test('Store：并发写串行化、失败不污染内存且队列可恢复', async (t) => {
