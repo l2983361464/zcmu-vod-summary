@@ -619,7 +619,7 @@ function AutoJobCard({ job, onCancel, onDismiss, cancelBusy }) {
   )
 }
 
-export function ZcmuPanel({ startSummary, openSession }) {
+export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const [health, setHealth] = useState(null)
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
@@ -657,7 +657,9 @@ export function ZcmuPanel({ startSummary, openSession }) {
   const [jobStarting, setJobStarting] = useState(false)
   const [cancelBusy, setCancelBusy] = useState(false)
   const [jobDismissed, setJobDismissed] = useState(false)
+  const [loginBusy, setLoginBusy] = useState(false)
   const pollRef = useRef(null)
+  const loginPollRef = useRef(null)
   const toastTimer = useRef(null)
   const queryRef = useRef('')
   queryRef.current = query
@@ -704,11 +706,13 @@ export function ZcmuPanel({ startSummary, openSession }) {
       setCourseError('')
       setTokenInvalid(false)
       setCourseId((prev) => (list.some((c) => String(c.teclId) === prev) ? prev : list[0] ? String(list[0].teclId) : ''))
+      return true
     } catch (err) {
       const message = String(err?.message ?? err)
       setCourses([])
       setCourseError(message)
-      setTokenInvalid(/token|401|未配置|认证|授权|登录|失效|过期/i.test(message))
+      setTokenInvalid(/token|jwt|401|未配置|认证|授权|登录|失效|过期/i.test(message))
+      return false
     } finally {
       setLoadingCourses(false)
     }
@@ -718,13 +722,13 @@ export function ZcmuPanel({ startSummary, openSession }) {
     try {
       const data = await getJson('/zcmu-vod/health')
       setHealth(data)
-      if (data?.token?.ok) await loadCourses()
-      else {
-        setCourses([])
-        setCourseId('')
-      }
+      if (data?.token?.ok) return { health: data, coursesOk: await loadCourses() }
+      setCourses([])
+      setCourseId('')
+      return { health: data, coursesOk: false }
     } catch {
       setHealth(null)
+      return { health: null, coursesOk: false }
     }
   }, [loadCourses])
 
@@ -735,6 +739,7 @@ export function ZcmuPanel({ startSummary, openSession }) {
     return () => {
       clearTimeout(toastTimer.current)
       clearInterval(pollRef.current)
+      clearInterval(loginPollRef.current)
     }
   }, [refreshJob, refreshLibrary, refreshHealth])
 
@@ -988,15 +993,52 @@ export function ZcmuPanel({ startSummary, openSession }) {
     }
   }
 
-  const beginBrowserLogin = () => {
+  const stopLoginWatch = () => {
+    if (loginPollRef.current) {
+      clearInterval(loginPollRef.current)
+      loginPollRef.current = null
+    }
+  }
+
+  const beginBrowserLogin = async () => {
+    if (loginBusy) return
+    setLoginBusy(true)
     const prompt =
-      `请帮我完成浙江中医药大学云课堂的登录（不要让我复制粘贴 token）：\n` +
-      `1. 用你的内置浏览器打开 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，并提示我在浏览器窗口里完成账号登录（账号、密码、验证码由我本人输入）。\n` +
-      `2. 等我登录成功、页面进入点播列表后，在那个页面上下文（例如 ego_js）执行：JSON.parse(sessionStorage.getItem('jy-mobile-resourcemanage-ui_UserState')).token ，取出 token。\n` +
-      `3. 调用工具 zcmu_vod_set_token({ token: "<取到的 token>" }) 让它校验并保存 token。调用工具时不要把 token 显示在回复里，只告诉我成功或失败。\n` +
-      `4. 保存成功后告诉我「登录完成」，并提醒我回到「课堂总结」面板点「我已登录，刷新状态」。`
-    const ok = startSummary(prompt)
-    showToast(ok ? '已在新会话中打开登录流程，请按提示在浏览器窗口里登录。' : '无法打开新会话，请在对话里直接说「登录云课堂」。')
+      `请立即完成浙江中医药大学云课堂的登录。用户已经点击了「在浏览器中登录」，不需要用户再发消息；请不要把任务当作草稿等待确认。\n` +
+      `1. 立即用内置浏览器工具 ego_navigate 打开 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，让浏览器窗口直接显示云课堂登录页。账号、密码、验证码由用户本人只在浏览器页面中输入，你不要索取或复述。\n` +
+      `2. 不要向用户提问或等待对话回复。页面打开后，在本次任务内用 ego_js 检查 sessionStorage 的键 jy-mobile-resourcemanage-ui_UserState；解析 JSON 取 token。若尚无 token，用 ego_wait({ ms: 2500 }) 等待后再查，持续轮询最多 10 分钟，直到用户登录成功。\n` +
+      `3. 取到 token 后立即调用工具 zcmu_vod_set_token({ token: "<取到的 token>" }) 校验并保存；绝不要把 token 显示或写入回复。\n` +
+      `4. 保存成功后直接结束任务；若超时仍没有 token，保持浏览器窗口打开并简短记录超时，不要关闭登录页。`
+    const ok = await startLogin(prompt)
+    if (!ok) {
+      setLoginBusy(false)
+      showToast('无法启动后台登录流程，请确认 DSH 会话服务正常后重试。')
+      return
+    }
+    showToast('登录流程已自动启动，正在打开云课堂登录页；请直接在浏览器中登录，成功后本面板会自动刷新。')
+    stopLoginWatch()
+    const startedAt = Date.now()
+    let checking = false
+    loginPollRef.current = window.setInterval(async () => {
+      if (Date.now() - startedAt > 10 * 60 * 1000) {
+        stopLoginWatch()
+        setLoginBusy(false)
+        showToast('等待登录超时，请重新点击「在浏览器中登录」。')
+        return
+      }
+      if (checking || document.visibilityState === 'hidden') return
+      checking = true
+      try {
+        const result = await refreshHealth()
+        if (result?.coursesOk) {
+          stopLoginWatch()
+          setLoginBusy(false)
+          showToast('云课堂登录成功，token 已自动保存，课程列表已刷新。')
+        }
+      } finally {
+        checking = false
+      }
+    }, 2500)
   }
 
   const openDetail = useCallback(async (id) => {
@@ -1403,17 +1445,19 @@ export function ZcmuPanel({ startSummary, openSession }) {
           <div className="zv-login-main">
             <div className="zv-login-title">需要登录云课堂</div>
             <div className="zv-login-hint">
-              登录态尚未配置或已过期。点击「在浏览器中登录」，agent 会在内置浏览器打开云课堂登录页；你只需要在浏览器窗口里完成登录，token 会自动保存。
+              登录态尚未配置或已过期。点击「在浏览器中登录」后会自动打开云课堂登录页，不需要你发送对话消息或按回车；你只需要在浏览器窗口中完成登录，token 会自动保存并刷新本面板。
             </div>
           </div>
           <div className="zv-login-actions">
-            <button type="button" className="zv-btn zv-btn-primary" onClick={beginBrowserLogin}>
-              在浏览器中登录
+            <button type="button" className="zv-btn zv-btn-primary" onClick={beginBrowserLogin} disabled={loginBusy}>
+              {loginBusy ? '等待浏览器登录中…' : '在浏览器中登录'}
             </button>
             <button
               type="button"
               className="zv-btn"
               onClick={() => {
+                stopLoginWatch()
+                setLoginBusy(false)
                 setTokenInvalid(false)
                 refreshHealth()
                 refreshLibrary({ quiet: true })
@@ -1431,8 +1475,8 @@ export function ZcmuPanel({ startSummary, openSession }) {
         <details className="zv-token-details">
           <summary>云课堂：已登录（点开可重新登录 / 手动 token）</summary>
           <div className="zv-login-actions zv-login-actions--inline">
-            <button type="button" className="zv-btn" onClick={beginBrowserLogin}>
-              在浏览器中重新登录
+            <button type="button" className="zv-btn" onClick={beginBrowserLogin} disabled={loginBusy}>
+              {loginBusy ? '等待浏览器登录中…' : '在浏览器中重新登录'}
             </button>
           </div>
           <TokenBox onSaved={tokenSaved} />

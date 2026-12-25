@@ -1169,7 +1169,7 @@ export function apply(ctx, config = {}) {
     defineTool({
       name: 'zcmu_vod_set_token',
       description:
-        '保存云课堂登录 token（兜底路径）。正常情况下由面板「在浏览器中登录」流程在内置浏览器登录后自动 POST 到插件路由，无需调用此工具；只有页面内自动保存失败时才由 agent 从已登录页面的 sessionStorage 取 token 后调用。不要把 token 显示或复述给用户。',
+        '保存云课堂登录 token（兜底路径）。正常情况下面板「在浏览器中登录」会后台自动提交登录任务，agent 在登录页用内置浏览器完成登录后调用本工具校验并保存，无需用户再发消息或手动复制；不要把 token 显示或复述给用户。',
       parameters: {
         token: { type: 'string', required: true, description: '从 sessionStorage 的 jy-mobile-resourcemanage-ui_UserState 中解析出的 token' },
       },
