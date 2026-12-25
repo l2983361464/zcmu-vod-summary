@@ -1871,7 +1871,13 @@ export function ZcmuIcon({ size = 18, active = false }) {
 
 const STYLES = `
 .zv-root{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-base);
-  color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55;position:relative}
+  color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55;position:relative;
+  overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;scrollbar-width:thin;
+  scrollbar-color:var(--dsw-alias-border-l2) transparent}
+.zv-root::-webkit-scrollbar{width:10px}
+.zv-root::-webkit-scrollbar-track{background:transparent}
+.zv-root::-webkit-scrollbar-thumb{background:var(--dsw-alias-border-l2);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+.zv-root::-webkit-scrollbar-thumb:hover{background:var(--dsw-alias-label-caption);border:2px solid transparent;background-clip:padding-box}
 .zv-head{flex:none;display:flex;align-items:center;gap:12px;
   padding:14px max(24px,calc((100% - 1040px)/2)) 8px}
 .zv-head-main{min-width:0;flex:1;display:flex;align-items:baseline;gap:10px}
@@ -1961,7 +1967,7 @@ const STYLES = `
   box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 .zv-dot-bad{background:var(--dsw-alias-state-error-primary);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-error-primary) 18%,transparent)}
-.zv-list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;
+.zv-list{flex:none;min-height:auto;overflow:visible;display:flex;flex-direction:column;gap:8px;
   padding:12px max(24px,calc((100% - 1040px)/2)) 24px}
 .zv-folder{display:flex;flex-direction:column;gap:8px}
 .zv-folder-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;padding:8px 10px;
@@ -2026,7 +2032,7 @@ const STYLES = `
   color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;flex:none}
 .zv-back:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .zv-detail-head{border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:10px}
-.zv-detail{flex:1;min-height:0;overflow-y:auto;padding:14px max(24px,calc((100% - 1040px)/2)) 40px}
+.zv-detail{flex:none;min-height:auto;overflow:visible;padding:14px max(24px,calc((100% - 1040px)/2)) 40px}
 .zv-detail-body{display:flex;gap:20px;align-items:flex-start}
 .zv-detail-main{flex:1;min-width:0}
 .zv-detail-side{flex:none;width:208px}
