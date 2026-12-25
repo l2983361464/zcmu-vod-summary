@@ -1,6 +1,7 @@
 // 自动总结任务的轻量持久化：只保存进度、错误和费用，不保存笔记/转录稿正文。
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { extractTechnicalDetail, humanizeError } from '../shared/human-errors.js'
 
 const MAX_JOBS = 20
 
@@ -10,6 +11,21 @@ function nowIso() {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
+}
+
+function humanizeStoredJob(job) {
+  const error = job.error ? humanizeError(job.error) : job.error
+  const errorDetail = job.errorDetail || (error && error !== job.error ? extractTechnicalDetail(job.error) : '')
+  return {
+    ...job,
+    error,
+    ...(errorDetail ? { errorDetail } : {}),
+    items: (job.items || []).map((item) => {
+      const itemError = item.error ? humanizeError(item.error) : item.error
+      const itemDetail = item.errorDetail || (itemError && itemError !== item.error ? extractTechnicalDetail(item.error) : '')
+      return { ...item, error: itemError, ...(itemDetail ? { errorDetail: itemDetail } : {}) }
+    }),
+  }
 }
 
 export class SummaryJobStore {
@@ -50,10 +66,10 @@ export class SummaryJobStore {
       this.jobs = items
         .filter((job) => job && typeof job.id === 'string' && job.id)
         .map((job) => {
-          if (job.status !== 'running' && job.status !== 'queued') return job
+          if (job.status !== 'running' && job.status !== 'queued') return humanizeStoredJob(job)
           changed = true
           const at = this.now()
-          return {
+          return humanizeStoredJob({
             ...job,
             status: 'failed',
             finishedAt: job.finishedAt || at,
@@ -63,7 +79,7 @@ export class SummaryJobStore {
               if (item.status === 'pending') return { ...item, status: 'skipped', error: '任务中断' }
               return item
             }),
-          }
+          })
         })
         .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
         .slice(0, this.max)

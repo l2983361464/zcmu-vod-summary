@@ -16,6 +16,7 @@ import {
 import { Store } from '../src/host/store.js'
 import { SummaryJobStore } from '../src/host/summary-jobs.js'
 import { AccountStore, labelFromToken, tokenSubject } from '../src/host/accounts.js'
+import { humanizeError, extractTechnicalDetail, NO_SPEECH_MESSAGE } from '../src/shared/human-errors.js'
 import {
   AutoSummaryRunner,
   buildSummaryRequest,
@@ -221,6 +222,56 @@ function fakeToken(sub, suffix = 'a') {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub, iat: 1 })}.${suffix}`
 }
+
+test('报错翻译：无声录播、鉴权、余额、限流、网络、下载、文件与未知机器码都变成可执行的中文提示', () => {
+  assert.equal(humanizeError('自动总结失败：阿里云百炼转写失败：SUCCESS_WITH_NO_VALID_FRAGMENT'), NO_SPEECH_MESSAGE)
+  assert.equal(humanizeError('阿里云百炼转写失败：SUCCESS_WITH_NO_VALID_FRAGMENT'), '这节课的录播没有声音或信号丢失，无法转写，请联系老师补录。')
+  assert.match(humanizeError('阿里云百炼提交转写任务失败（HTTP 401）：InvalidApiKey'), /API Key|密钥/)
+  assert.match(humanizeError('腾讯云 CreateRecTask 失败：FailedOperation.ErrorDownloadFile'), /录播文件暂时无法读取/)
+  assert.match(humanizeError('阿里云百炼转写失败：Arrearage'), /余额不足|欠费/)
+  assert.match(humanizeError('Throttling.RateQuota'), /请求太频繁/)
+  assert.match(humanizeError('阿里云百炼提交转写任务请求失败：fetch failed'), /网络不稳定|连接云端服务失败/)
+  assert.match(humanizeError('腾讯云转写失败：Unsupported audio format'), /格式无法被云端转写识别/)
+  assert.match(humanizeError('InternalError: unexpected server error'), /云端服务暂时出故障/)
+  assert.match(humanizeError('用户jwt过期'), /云课堂登录已过期/)
+  const unknown = humanizeError('XRPC_99182_UNKNOWN_FAILURE')
+  assert.match(unknown, /处理没有成功/)
+  assert.ok(!/XRPC|UNKNOWN/.test(unknown))
+  assert.equal(humanizeError('自动总结失败：课堂材料超过模型上下文，无法安全拆分，未生成不完整总结'), '自动总结失败：课堂材料超过模型上下文，无法安全拆分，未生成不完整总结')
+  assert.equal(humanizeError('已取消'), '已取消')
+  assert.equal(extractTechnicalDetail('自动总结失败：阿里云百炼转写失败：SUCCESS_WITH_NO_VALID_FRAGMENT'), 'SUCCESS_WITH_NO_VALID_FRAGMENT')
+})
+
+test('旧任务与旧记录中的机器报错在读取时自动翻译，不重新调用云端', async (t) => {
+  const dir = await tempDir(t)
+  const jobsFile = join(dir, 'summary-jobs.json')
+  await writeFile(
+    jobsFile,
+    JSON.stringify({
+      version: 1,
+      jobs: [
+        {
+          id: 'old-job',
+          status: 'completed',
+          createdAt: '2026-12-25T00:00:00.000Z',
+          error: '',
+          items: [{ courseId: '568783', status: 'failed', error: '阿里云百炼转写失败：SUCCESS_WITH_NO_VALID_FRAGMENT' }],
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const jobs = new SummaryJobStore(jobsFile, { log: { warn() {} } })
+  await jobs.ensureLoaded()
+  const latest = jobs.latest()
+  assert.equal(latest.items[0].error, NO_SPEECH_MESSAGE)
+  assert.equal(latest.items[0].errorDetail, 'SUCCESS_WITH_NO_VALID_FRAGMENT')
+  assert.ok(!latest.items[0].error.includes('SUCCESS_WITH'))
+
+  const store = new Store(join(dir, 'library.json'), { log: { warn() {} } })
+  await store.upsert({ id: '568783', status: 'failed', error: '自动总结失败：阿里云百炼转写失败：SUCCESS_WITH_NO_VALID_FRAGMENT' })
+  assert.ok(store.get('568783').error.includes('SUCCESS_WITH'))
+})
 
 test('多账号：旧 token 自动迁移，保存第二账号不覆盖第一个，可手动切换并分别更新', async (t) => {
   const dir = await tempDir(t)

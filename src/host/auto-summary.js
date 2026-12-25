@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { addAsrUsage, addLlmUsage, emptyCostReport, normalizeUsage, usageHasTokens } from './billing.js'
 import { formatTranscript } from './pipeline.js'
+import { extractTechnicalDetail, humanizeError } from '../shared/human-errors.js'
 
 export const SUMMARY_MODES = ['full', 'brief', 'both']
 const MODE_LABEL = { full: '详细版', brief: '精简版', both: '详细版和精简版' }
@@ -350,6 +351,7 @@ export class AutoSummaryRunner {
         status: 'pending',
         stage: '',
         error: '',
+        errorDetail: '',
         warnings: [],
         source: '',
         sourceText: '',
@@ -382,6 +384,7 @@ export class AutoSummaryRunner {
       cancelled: 0,
       currentId: '',
       error: '',
+      errorDetail: '',
       items,
       cost,
       createdAt: at,
@@ -397,7 +400,8 @@ export class AutoSummaryRunner {
       .catch(async (error) => {
         job.status = 'failed'
         job.ok = false
-        job.error = String(error?.message ?? error)
+        job.errorDetail = extractTechnicalDetail(error)
+        job.error = humanizeError(error?.message ?? error)
         job.finishedAt = this.iso()
         this.log.warn?.(`zcmu-vod-summary: 自动总结任务异常：${job.error}`)
         await this.#save(job).catch(() => {})
@@ -579,7 +583,8 @@ export class AutoSummaryRunner {
   }
 
   #recordFailure(item, error, aborted) {
-    const message = aborted ? '已取消' : String(error?.message ?? error)
+    const message = aborted ? '已取消' : humanizeError(error?.message ?? error)
+    item.errorDetail = aborted ? '' : extractTechnicalDetail(error?.rawDetail || error?.message || error)
     if (aborted) {
       item.status = 'cancelled'
       item.error = message
@@ -610,6 +615,7 @@ export class AutoSummaryRunner {
           await this.#runLesson(active, item, signal)
           item.status = 'success'
           item.error = ''
+          item.errorDetail = ''
           job.completed += 1
         } catch (error) {
           const aborted = signal.aborted || error?.name === 'AbortError'
@@ -617,7 +623,13 @@ export class AutoSummaryRunner {
           if (aborted) job.cancelled += 1
           else job.failed += 1
           await this.store
-            .upsert({ id: item.courseId, status: 'failed', stage: '', error: aborted ? '已取消自动总结' : `自动总结失败：${item.error}` })
+            .upsert({
+              id: item.courseId,
+              status: 'failed',
+              stage: '',
+              error: aborted ? '已取消自动总结' : `自动总结失败：${item.error}`,
+              errorDetail: item.errorDetail || '',
+            })
             .catch(() => {})
         }
         item.stage = ''
@@ -641,7 +653,8 @@ export class AutoSummaryRunner {
     } catch (error) {
       job.status = 'failed'
       job.ok = false
-      job.error = String(error?.message ?? error)
+      job.errorDetail = extractTechnicalDetail(error)
+      job.error = humanizeError(error?.message ?? error)
       job.currentId = ''
       job.finishedAt = this.iso()
       await this.#save(job).catch(() => {})

@@ -34,6 +34,7 @@ import { SummaryJobStore } from './summary-jobs.js'
 import { AutoSummaryRunner } from './auto-summary.js'
 import { extractCardBrief, normalizeCardBrief } from '../shared/card-brief.js'
 import { AccountStore, MAX_ACCOUNTS } from './accounts.js'
+import { extractTechnicalDetail, humanizeError } from '../shared/human-errors.js'
 
 export const name = 'zcmu-vod-summary'
 export const inject = ['tools', 'webServer', 'llm']
@@ -409,7 +410,7 @@ export function apply(ctx, config = {}) {
       summaryPreview: previewOf(record),
       cardBrief: normalizeCardBrief(record.cardBrief) || extractCardBrief({ summary, conciseSummary }),
       summaryHead: String(summary || conciseSummary || '').replace(/\s+/g, ' ').slice(0, 140),
-      error: record.error ?? '',
+      error: humanizeError(record.error ?? ''),
       sessionId: record.sessionId ?? '',
       filePath: resolveNoteFile(notesDir, record),
       createdAt: record.createdAt ?? '',
@@ -674,16 +675,25 @@ export function apply(ctx, config = {}) {
           slidesDir: hasFrames ? framesDir : '',
           asrUsage: cloudUsage || undefined,
           error: '',
+          errorDetail: '',
         })
         prepareAudit.set(id, { fresh: true, reused: false, source, asr: cloudUsage })
         return packet(record, segments, slides.text, { note: fast ? 'fast 模式：没有做语音转写，仅用课件材料' : '' })
       } catch (error) {
+        const raw = String(error?.message ?? error)
+        const friendly = humanizeError(raw)
+        const detail = error?.rawDetail || extractTechnicalDetail(raw)
         if (id) {
           await store
-            .upsert({ id, status: 'failed', stage: '', error: String(error?.message ?? error) })
+            .upsert({ id, status: 'failed', stage: '', error: friendly, ...(detail ? { errorDetail: detail } : {}) })
             .catch(() => {})
         }
-        throw error
+        if (friendly === raw) throw error
+        const wrapped = new Error(friendly, { cause: error })
+        wrapped.name = error?.name === 'AbortError' ? 'AbortError' : error?.name || 'Error'
+        if (error?.code) wrapped.code = error.code
+        wrapped.rawDetail = detail
+        throw wrapped
       }
     })()
 

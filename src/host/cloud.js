@@ -1,4 +1,13 @@
 import { createHash, createHmac } from 'node:crypto'
+import { humanizeError } from '../shared/human-errors.js'
+
+function cloudError(rawDetail, code = 'ASR_FAILED') {
+  const raw = String(rawDetail ?? '')
+  const error = new Error(humanizeError(raw) || '云端转写没有成功，请稍后再试。')
+  error.code = code
+  error.rawDetail = raw.slice(0, 500)
+  return error
+}
 
 export const TRANSCRIPTION_PROVIDERS = [
   {
@@ -108,7 +117,12 @@ async function requestJson(url, init = {}, label, { timeoutMs = 120000 } = {}) {
   try {
     response = await fetch(url, { ...init, signal })
   } catch (error) {
-    throw new Error(`${label}请求失败：${String(error?.message ?? error)}`)
+    if (error?.name === 'AbortError' || init.signal?.aborted) {
+      const aborted = new Error('已取消')
+      aborted.name = 'AbortError'
+      throw aborted
+    }
+    throw cloudError(`${label}请求失败：${String(error?.message ?? error)}`, 'ASR_NETWORK')
   }
   const text = await response.text()
   let data = null
@@ -116,14 +130,15 @@ async function requestJson(url, init = {}, label, { timeoutMs = 120000 } = {}) {
     try {
       data = JSON.parse(text)
     } catch {
-      if (response.ok) throw new Error(`${label}返回的不是 JSON：${text.slice(0, 300)}`)
+      if (response.ok) throw cloudError(`${label}返回的不是 JSON：${text.slice(0, 300)}`, 'ASR_RESPONSE')
     }
   }
   if (!response.ok) {
-    throw new Error(`${label}失败（HTTP ${response.status}）：${extractError(data, text) || '无错误信息'}`)
+    const detail = extractError(data, text) || '无错误信息'
+    throw cloudError(`${label}失败（HTTP ${response.status}）：${detail}`, `ASR_HTTP_${response.status}`)
   }
   if (data && typeof data === 'object' && data.code && data.message && !data.output) {
-    throw new Error(`${label}失败：${data.code} ${data.message}`)
+    throw cloudError(`${label}失败：${data.code} ${data.message}`, 'ASR_RESPONSE')
   }
   return data ?? {}
 }
@@ -185,12 +200,12 @@ async function transcribeDashScope({ settings, videoUrl, signal, timeoutMs, onPr
     '阿里云百炼提交转写任务',
   )
   const taskId = submitted?.output?.task_id
-  if (!taskId) throw new Error(`阿里云百炼没有返回 task_id：${JSON.stringify(submitted).slice(0, 300)}`)
+  if (!taskId) throw cloudError(`阿里云百炼没有返回 task_id：${JSON.stringify(submitted).slice(0, 300)}`, 'ASR_RESPONSE')
   onProgress?.('submitted')
   const deadline = Date.now() + timeoutMs
   let delay = 4000
   while (true) {
-    if (Date.now() > deadline) throw new Error('阿里云百炼转写超时，请稍后重试。')
+    if (Date.now() > deadline) throw cloudError('阿里云百炼转写超时，请稍后重试。', 'ASR_TIMEOUT')
     await sleep(delay, signal)
     const queried = await requestJson(
       `${base}/tasks/${encodeURIComponent(taskId)}`,
@@ -204,12 +219,12 @@ async function transcribeDashScope({ settings, videoUrl, signal, timeoutMs, onPr
       const results = Array.isArray(output.results) ? output.results : []
       const success = results.find((item) => item.subtask_status === 'SUCCEEDED' && item.transcription_url)
       if (!success) {
-        const failed = results.find((item) => item.subtask_status === 'FAILED')
-        throw new Error(`阿里云百炼转写失败：${failed?.message || failed?.code || '没有返回可用结果'}`)
+        const failed = results.find((item) => item.subtask_status === 'FAILED') || results.find((item) => item.subtask_status !== 'SUCCEEDED')
+        throw cloudError(`阿里云百炼转写失败：${`${failed?.code || ''} ${failed?.message || ''}`.trim() || '没有返回可用结果'}`, 'ASR_FAILED')
       }
       const raw = await requestJson(success.transcription_url, { signal }, '读取阿里云百炼转写结果', { timeoutMs: 120000 })
       const segments = parseDashScopeResult(raw)
-      if (!segments.length) throw new Error('阿里云百炼返回的转写结果为空。')
+      if (!segments.length) throw cloudError('NO_VALID_SPEECH 阿里云百炼返回的转写结果为空。', 'ASR_EMPTY')
       const reportedMs = Number(raw?.properties?.original_duration_in_milliseconds)
       return {
         provider: 'dashscope',
@@ -222,7 +237,8 @@ async function transcribeDashScope({ settings, videoUrl, signal, timeoutMs, onPr
     }
     if (status === 'FAILED' || status === 'CANCELED' || status === 'CANCELLED' || status === 'UNKNOWN') {
       const failed = (output.results ?? []).find((item) => item.subtask_status === 'FAILED')
-      throw new Error(`阿里云百炼转写失败：${failed?.message || failed?.code || status}`)
+      const detail = failed ? `${failed.code || ''} ${failed.message || ''}`.trim() : status
+      throw cloudError(`阿里云百炼转写失败：${detail}`, 'ASR_FAILED')
     }
     onProgress?.('waiting')
     delay = Math.min(delay + 2000, 15000)
@@ -282,9 +298,9 @@ async function tencentRequest({ settings, action, payload, signal }) {
     { timeoutMs: 120000 },
   )
   const response = result?.Response
-  if (!response) throw new Error('腾讯云没有返回 Response。')
+  if (!response) throw cloudError('腾讯云没有返回 Response。', 'ASR_RESPONSE')
   if (response.Error) {
-    throw new Error(`腾讯云 ${action} 失败：${response.Error.Code || ''} ${response.Error.Message || ''}`.trim())
+    throw cloudError(`腾讯云 ${action} 失败：${response.Error.Code || ''} ${response.Error.Message || ''}`.trim(), 'ASR_FAILED')
   }
   return response
 }
@@ -299,13 +315,13 @@ async function transcribeTencent({ settings, videoUrl, signal, timeoutMs, onProg
   })
   const taskId = created.TaskId ?? created.Data?.TaskId
   if (taskId === undefined || taskId === null || taskId === '') {
-    throw new Error('腾讯云没有返回 TaskId。')
+    throw cloudError('腾讯云没有返回 TaskId。', 'ASR_RESPONSE')
   }
   onProgress?.('submitted')
   const deadline = Date.now() + timeoutMs
   let delay = 5000
   while (true) {
-    if (Date.now() > deadline) throw new Error('腾讯云转写超时，请稍后重试。')
+    if (Date.now() > deadline) throw cloudError('腾讯云转写超时，请稍后重试。', 'ASR_TIMEOUT')
     await sleep(delay, signal)
     const queried = await tencentRequest({
       settings,
@@ -324,7 +340,7 @@ async function transcribeTencent({ settings, videoUrl, signal, timeoutMs, onProg
         segments.push({ start: seconds(item.StartMs), end: seconds(item.EndMs), text })
       }
       if (!segments.length && data.Result) segments.push({ start: 0, end: 0, text: String(data.Result).trim() })
-      if (!segments.length) throw new Error('腾讯云返回的转写结果为空。')
+      if (!segments.length) throw cloudError('NO_VALID_SPEECH 腾讯云返回的转写结果为空。', 'ASR_EMPTY')
       const reportedSec = Number(data.AudioDuration)
       return {
         provider: 'tencent',
@@ -335,7 +351,7 @@ async function transcribeTencent({ settings, videoUrl, signal, timeoutMs, onProg
         text: segments.map((item) => item.text).join('\n'),
       }
     }
-    if (status === 3) throw new Error(`腾讯云转写失败：${data.ErrorMsg || data.StatusStr || '未知错误'}`)
+    if (status === 3) throw cloudError(`腾讯云转写失败：${data.ErrorMsg || data.StatusStr || '未知错误'}`, 'ASR_FAILED')
     onProgress?.('waiting')
     delay = Math.min(delay + 3000, 15000)
   }
