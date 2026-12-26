@@ -11,10 +11,13 @@ import {
   formatWhen,
   lessonStatusText,
   lessonTone,
+  loginAttemptCompleted,
   stageOf,
   statusOf,
 } from './format.js'
 import { extractCardBrief } from '../shared/card-brief.js'
+
+const LOGIN_WATCH_MS = 45 * 60 * 1000
 
 const FILTERS = [
   { key: 'all', label: '全部' },
@@ -1056,7 +1059,9 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     }
     const activeId = accountState.activeId
     const beforeCount = accountState.accounts.length
-    loginIntentRef.current = { createNew, beforeCount }
+    const beforeActiveId = activeId
+    const beforeUpdated = Object.fromEntries(accountState.accounts.map((account) => [account.id, account.updatedAt]))
+    loginIntentRef.current = { createNew, beforeCount, beforeActiveId, beforeUpdated }
     setLoginBusy(true)
     const saveArgs = createNew
       ? '{ token: "<取到的 token>", createNew: true }'
@@ -1065,16 +1070,17 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
         : '{ token: "<取到的 token>" }'
     const casLoginUrl = 'https://cas.paas.zcmu.edu.cn/cas/login?service=https%3A%2F%2Fportal.paas.zcmu.edu.cn%2F%3Fpath%3Dhttps%3A%2F%2Fportal.paas.zcmu.edu.cn%2Fmain.html%23%2F'
     const accountRule = createNew
-      ? '本次目标是添加一个新账号。如果打开 CAS 后没有出现登录页、而是自动用旧账号进入了门户，或在后续步骤里直接拿到了旧账号的 token，不要把它当成新账号保存；请保留浏览器窗口，让用户在页面退出旧账号或切换账号后，登录要新增的另一个账号。若重复登录同一个账号，插件只会切换过去，不会重复保存。'
-      : '本次目标是重新登录/更新当前选中的账号，请确认浏览器里登录的是同一个账号。'
+      ? '本次目标是添加一个新账号。如果打开 CAS 后没有出现登录页、而是自动用旧账号进入了门户或旧云课堂，不要自行点击退出登录、注销、清空 cookie/sessionStorage，也不要关闭或刷新覆盖页面；不要尝试替用户退出任何已保存账号。只在用户本人完成新账号登录后保存新账号。如果工具提示这个账号已经保存过，说明当前仍是旧账号，继续保留浏览器等待用户自行切换/退出旧账号并登录新账号。'
+      : '本次目标是重新登录/更新当前选中的账号，请确认浏览器里登录的是同一个账号；不要自行注销其他已保存账号。'
     const prompt =
-      `请立即完成浙江中医药大学云课堂的登录。用户已经点击了对应按钮，不需要用户再发消息；请不要把任务当作草稿等待确认。${accountRule}\n` +
-      `1. 立即用内置浏览器工具 ego_navigate 打开 ${casLoginUrl} 。这是带手机验证码登录方式的浙江中医药大学统一身份认证（CAS）页面，应先让用户在这个页面登录；账号、密码、图形验证码、手机验证码等都由用户本人只在浏览器页面中输入，你不要索取、代填或复述。\n` +
-      `2. 不要向用户提问或等待对话回复。页面打开后，用 ego_wait({ ms: 2500 }) 后检查当前标签的 location.href：只要地址仍以 https://cas.paas.zcmu.edu.cn/cas/login 开头，就表示用户还没完成登录，继续每 2500ms 检查一次，总等待最多 10 分钟。若用户在 CAS 页面选择了手机验证码登录，请耐心等他完成，不要切换到别的登录页覆盖它。\n` +
-      `3. 一旦地址离开 CAS 登录页（登录成功后通常先回到 portal.paas.zcmu.edu.cn），说明统一身份认证已成功。立即在同一个标签用 ego_navigate 打开旧版云课堂入口 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，让云课堂复用刚建立的 CAS 登录态自动进入点播页。然后检查当前标签的 sessionStorage：主要读取键 jy-mobile-resourcemanage-ui_UserState，解析其中 JSON 的 token；如果该键暂时为空，用 ego_wait({ ms: 2500 }) 后再查，最多再等约 60 秒，让旧版云课堂完成自动登录。不要先去 live.zcmu.edu.cn 根路径的 #/login 新登录页。仅当旧版键始终为空时，才兼容读取 sessionStorage.getItem("STORAGE_KEY_TOKEN")（若外层带引号或 JSON 就解析出字符串）。\n` +
-      `4. 取到 token 后立即调用工具 zcmu_vod_set_token(${saveArgs}) 校验并保存到指定账号槽位；绝不要把 token 显示或写入回复。\n` +
-      `5. 只有确认 zcmu_vod_set_token 返回成功（ok:true）后，才自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
-      `6. 若超过 10 分钟仍停留在 CAS 登录页或仍没有 token，保持浏览器和登录页打开，简短记录超时，不要关闭。`
+      `请立即完成浙江中医药大学云课堂的登录。用户已经点击了对应按钮，不需要用户再发消息；请不要把任务当作草稿或等待对话确认。${accountRule}\n` +
+      `1. 立即用内置浏览器工具 ego_navigate 打开 ${casLoginUrl} 。这是带手机验证码登录方式的浙江中医药大学统一身份认证（CAS）页面；账号、密码、图形验证码、手机验证码等都由用户本人只在浏览器页面中输入，你不要索取、代填或复述。\n` +
+      `2. 不要向用户提问或等待对话回复。页面打开后，每隔约 5 秒用 ego_wait({ ms: 5000 }) 等待并用 ego_js 检查当前标签的 location.href，总等待最多 45 分钟。以下都算用户已完成统一身份认证：地址离开 cas.paas.zcmu.edu.cn/cas/login；或地址进入门户 https://portal.paas.zcmu.edu.cn/main.html#/Student 或其他 portal.paas.zcmu.edu.cn 页面；或已经到达 live.zcmu.edu.cn 且 sessionStorage 中已有登录 token。只要还在 CAS 登录页就继续耐心等待，不要切换到别的登录页覆盖它，更不要退出或注销。\n` +
+      `3. 一旦观察到上述任一认证成功状态，不需要用户再告知，立即自动继续：如果当前不在旧版云课堂，就在同一个标签用 ego_navigate 打开 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList 。刚打开时地址可能先显示 .../#/login，这是旧版前端在后台自动换取 token，不要当成失败或关闭；用 ego_wait({ ms: 2000 }) 后再查。读取当前标签的 sessionStorage：主要读取键 jy-mobile-resourcemanage-ui_UserState，解析其中 JSON 的 token；若地址已经是 .../#/videoList 或 .../#/liveList 且该键有 token 就立即取用。若暂时没有，每隔约 2 秒重查，最多等约 120 秒让旧版云课堂自动完成登录。不要先去 live.zcmu.edu.cn 根路径的 #/login 新登录页。仅当旧版键始终为空时，才兼容读取 sessionStorage.getItem("STORAGE_KEY_TOKEN")（若外层带引号或 JSON 就解析出字符串）。\n` +
+      `4. 取到 token 后立即调用工具 zcmu_vod_set_token(${saveArgs}) 校验并保存到指定账号槽位；绝不要把 token 显示、复述或写入回复。\n` +
+      `5. 只有确认 zcmu_vod_set_token 返回 ok:true 且提示是新账号已保存/登录态已更新时，才算本次成功，随后自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
+      `6. 如果要新增账号但工具返回 ok:false 且提示浏览器当前仍是已经保存过的账号，不要关闭浏览器、不要反复提交同一个旧 token；保留页面并继续等待用户自行退出旧账号后登录新账号。等用户完成新账号认证并再次出现门户/新 token 时，按第 3、4 步重试。\n` +
+      `7. 若一直等到 45 分钟仍停留在 CAS 登录页或仍没有可保存的新登录态，保持浏览器和登录页打开，简短记录超时，不要关闭，也不要注销任何账号。`
     const ok = await startLogin(prompt)
     if (!ok) {
       setLoginBusy(false)
@@ -1090,7 +1096,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     const startedAt = Date.now()
     let checking = false
     loginPollRef.current = window.setInterval(async () => {
-      if (Date.now() - startedAt > 10 * 60 * 1000) {
+      if (Date.now() - startedAt > LOGIN_WATCH_MS) {
         stopLoginWatch()
         setLoginBusy(false)
         showToast('等待登录超时，请重新点击对应的登录按钮。')
@@ -1100,17 +1106,19 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       checking = true
       try {
         const result = await refreshHealth()
-        if (result?.coursesOk) {
+        const intent = loginIntentRef.current || {}
+        const nextAccounts = result?.health?.accounts
+        const list = Array.isArray(nextAccounts?.accounts) ? nextAccounts.accounts : []
+        const nextCount = list.length
+        // 旧账号的课程仍能读取不代表本次登录完成：必须看到账号数增加（新增）或账号更新时间变化（重登）。
+        if (loginAttemptCompleted(intent, nextAccounts, result?.coursesOk)) {
           stopLoginWatch()
           setLoginBusy(false)
-          const intent = loginIntentRef.current || {}
-          const nextCount = result.health?.accounts?.accounts?.length ?? accountState.accounts.length
-          if (intent.createNew && nextCount > (intent.beforeCount || 0)) {
+          if (intent.createNew) {
             showToast(`新账号已保存并切换为当前账号（共保存 ${nextCount} 个登录态），课程列表已刷新。`)
-          } else if (intent.createNew) {
-            showToast('这个账号已经保存过，已切换过去，没有重复添加。若要新增另一个账号，请先在浏览器退出旧账号，再点「添加账号」。')
           } else {
-            showToast('云课堂登录成功，账号登录态已更新，其他已保存账号保持不变。')
+            const refreshed = list.find((account) => intent.beforeUpdated?.[account.id] !== account.updatedAt) || list.find((account) => account.id === nextAccounts?.activeId)
+            showToast(`云课堂登录成功${refreshed?.label ? `，「${refreshed.label}」` : ''}的登录态已更新，其他已保存账号保持不变。`)
           }
           loginIntentRef.current = null
         }

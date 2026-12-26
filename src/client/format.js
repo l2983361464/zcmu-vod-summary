@@ -82,6 +82,17 @@ export function lessonTone(record) {
   return hasNotes ? 'red' : 'gray'
 }
 
+// 登录轮询的完成判定：旧账号仍有效时接口照样能读到课程，不能把“课程可读”误当成“本次登录已保存”。
+export function loginAttemptCompleted(intent, accountsState, coursesOk) {
+  if (!coursesOk || !intent) return false
+  const accounts = Array.isArray(accountsState?.accounts) ? accountsState.accounts : []
+  if (intent.createNew) return accounts.length > Number(intent.beforeCount || 0)
+  const changed =
+    accounts.some((account) => intent.beforeUpdated?.[account.id] !== account.updatedAt) ||
+    accountsState?.activeId !== intent.beforeActiveId
+  return changed
+}
+
 export function lessonStatusText(record) {
   const tone = lessonTone(record)
   if (tone === 'green') return '已总结'

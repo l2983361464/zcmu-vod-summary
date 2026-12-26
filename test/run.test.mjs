@@ -26,7 +26,7 @@ import {
   splitTextForBudget,
   versionsToGenerate,
 } from '../src/host/auto-summary.js'
-import { formatCny, lessonTone } from '../src/client/format.js'
+import { formatCny, lessonTone, loginAttemptCompleted } from '../src/client/format.js'
 import { cleanBriefText, extractCardBrief, normalizeCardBrief } from '../src/shared/card-brief.js'
 
 const OFFPEAK = Date.parse('2026-12-24T14:00:00Z') // 北京时间周四 22:00
@@ -133,6 +133,20 @@ test('课表状态：绿已总结、红异常或失败、灰未执行', () => {
   assert.equal(lessonTone({ status: 'summarized', hasSummary: false, hasConcise: false }), 'red')
   assert.equal(lessonTone({ status: 'failed', hasSummary: true, hasConcise: false }), 'red')
   assert.equal(lessonTone({ status: 'weird', hasSummary: false, hasConcise: false }), 'gray')
+})
+
+test('登录监听：旧账号仍能读课程时不能误判本次新增/重登已完成', () => {
+  const before = [{ id: 'a', label: '旧账号', updatedAt: '2026-12-26T05:05:37.000Z' }]
+  const adding = { createNew: true, beforeCount: 1, beforeActiveId: 'a', beforeUpdated: { a: before[0].updatedAt } }
+  const unchanged = { activeId: 'a', accounts: before }
+  assert.equal(loginAttemptCompleted(adding, unchanged, true), false)
+  assert.equal(loginAttemptCompleted(adding, { activeId: 'a', accounts: [{ ...before[0], updatedAt: '2026-12-26T05:20:00.000Z' }] }, true), false)
+  assert.equal(loginAttemptCompleted(adding, { activeId: 'b', accounts: [...before, { id: 'b', updatedAt: '2026-12-26T05:38:41.000Z' }] }, true), true)
+  assert.equal(loginAttemptCompleted(adding, { activeId: 'b', accounts: [...before, { id: 'b', updatedAt: '2026-12-26T05:38:41.000Z' }] }, false), false)
+  const relogin = { createNew: false, beforeCount: 1, beforeActiveId: 'a', beforeUpdated: { a: before[0].updatedAt } }
+  assert.equal(loginAttemptCompleted(relogin, unchanged, true), false)
+  assert.equal(loginAttemptCompleted(relogin, { activeId: 'a', accounts: [{ ...before[0], updatedAt: '2026-12-26T05:40:00.000Z' }] }, true), true)
+  assert.equal(loginAttemptCompleted(relogin, unchanged, false), false)
 })
 
 test('卡片小结：从精简版最高优先级提炼三条，清理 Markdown 与时间标记', () => {
@@ -319,9 +333,10 @@ test('多账号：旧 token 自动迁移，保存第二账号不覆盖第一个�
   const duplicate = await store.saveToken({ token: refreshedSecond, createNew: true })
   assert.equal(duplicate.mode, 'existing')
   assert.equal(duplicate.accounts.accounts.length, 2)
-  assert.equal(duplicate.activeId, 'acc-2')
-  assert.equal(await store.activeToken(), refreshedSecond)
-  assert.equal(JSON.parse(await readFile(file, 'utf8')).accounts.find((account) => account.id === 'acc-1').token, refreshedFirst)
+  // 添加账号却登录成已有账号时必须是只读去重：不切换当前账号，也不更新旧槽位的时间或 token。
+  assert.equal(duplicate.activeId, 'acc-1')
+  assert.equal(await store.activeToken(), refreshedFirst)
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).accounts.find((account) => account.id === 'acc-2').token, second)
 
   const removed = await store.remove('acc-2')
   assert.equal(removed.removed, true)

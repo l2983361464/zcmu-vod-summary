@@ -1199,7 +1199,7 @@ export function apply(ctx, config = {}) {
       parameters: {
         token: { type: 'string', required: true, description: '从云课堂登录态取出的 token：CAS 登录后进入旧版云课堂，优先解析 sessionStorage 的 jy-mobile-resourcemanage-ui_UserState；兼容新版 STORAGE_KEY_TOKEN' },
         accountId: { type: 'string', description: '可选：面板指定的已保存账号 id（重新登录当前账号时传入）；省略则更新当前账号' },
-        createNew: { type: 'boolean', description: '可选：true 表示新增一个云课堂账号并设为当前；若该账号已保存则只切换过去，不重复保存' },
+        createNew: { type: 'boolean', description: '可选：true 表示尝试新增一个云课堂账号并设为当前；若当前登录的还是已保存账号，则不改动任何账号并返回 ok:false，应保留浏览器等待用户切换并登录新账号' },
       },
       output: {
         schema: {
@@ -1222,12 +1222,17 @@ export function apply(ctx, config = {}) {
         else if (accountId && accountId !== (await accountSnapshot()).activeId) rejectAccountChangeDuringJob()
         await fetchCoursesRaw(token)
         const saved = await saveToken(token, { accountId, createNew })
+        if (createNew && saved.mode === 'existing') {
+          // 添加账号时遇到旧账号不能当作成功关闭浏览器；保留页面让用户自行退出旧账号、登录新的账号。
+          return {
+            ok: false,
+            hint: `浏览器当前登录的「${saved.account?.label}」之前已经保存过，本次没有新增账号，浏览器不会关闭。不要反复提交这个旧 token；请保留页面，让用户自行退出旧账号并登录要新增的另一个账号，等出现新的登录态后再调用本工具。不要把 token 显示给用户。`,
+          }
+        }
         const hint =
           saved.mode === 'created'
             ? `新账号「${saved.account?.label}」已保存并设为当前账号（已保存 ${saved.accounts.accounts.length} 个登录态），面板会自动刷新。`
-            : saved.mode === 'existing'
-              ? `这个账号「${saved.account?.label}」之前已经保存过，已切换为当前账号，没有重复添加。`
-              : `账号「${saved.account?.label}」的登录态已更新，其他已保存账号不受影响；面板会自动刷新。`
+            : `账号「${saved.account?.label}」的登录态已更新，其他已保存账号不受影响；面板会自动刷新。`
         return { ok: true, hint: `${hint}已在浏览器中校验通过；不要把 token 显示给用户。` }
       },
     }),

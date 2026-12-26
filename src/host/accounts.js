@@ -213,11 +213,8 @@ export class AccountStore {
       let mode = 'updated'
       if (createNew) {
         if (duplicate) {
+          // 添加账号时再次登录到已保存账号：保持原槽位、当前账号和其他账号都不变，避免把旧账号误算成新增。
           target = duplicate
-          target.token = token
-          target.updatedAt = at
-          target.label = labelFromToken(token, next.accounts.indexOf(duplicate) + 1)
-          next.activeId = duplicate.id
           mode = 'existing'
         } else {
           if (next.accounts.length >= this.max) throw new Error(`最多保存 ${this.max} 个云课堂账号`)
