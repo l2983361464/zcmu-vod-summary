@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   addAsrUsage,
@@ -236,6 +238,51 @@ function fakeToken(sub, suffix = 'a') {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub, iat: 1 })}.${suffix}`
 }
+
+test('打包所有文件：按原目录结构压缩 MD/HTML/Word/试卷，跳过旧压缩包、临时锁和输出目录', async (t) => {
+  const python = process.env.ZCMU_TEST_PYTHON || 'python'
+  const available = spawnSync(python, ['--version'], { encoding: 'utf8' })
+  if (available.error || available.status !== 0) {
+    t.skip('当前环境没有可直接调用的 Python，跳过 ZIP 实际打包测试')
+    return
+  }
+  const dir = await tempDir(t)
+  const source = join(dir, '点播课总结')
+  const files = {
+    '课程A/md/第一课.md': '# 第一课\n',
+    '课程A/精简版/第一课.html': '<h1>第一课</h1>',
+    '课程A/试卷/答案.md': '参考答案',
+  }
+  for (const [relative, text] of Object.entries(files)) {
+    const full = join(source, ...relative.split('/'))
+    await mkdir(join(full, '..'), { recursive: true })
+    await writeFile(full, text, 'utf8')
+  }
+  const packageDir = join(source, '打包文件')
+  await mkdir(packageDir, { recursive: true })
+  await writeFile(join(packageDir, '旧包.zip'), 'old archive')
+  await writeFile(join(source, '课程A', '旧压缩包.zip'), 'old')
+  await writeFile(join(source, '课程A', '试卷', 'OLD.ZIP'), 'old')
+  await writeFile(join(source, '课程A', '~$第一课.docx'), 'lock')
+  await writeFile(join(source, '.hidden'), 'hidden')
+  const target = join(packageDir, '全部课堂笔记-测试.zip')
+  const script = fileURLToPath(new URL('../src/host/pack_archive.py', import.meta.url))
+  const result = spawnSync(python, [script, source, target], { encoding: 'utf8', timeout: 30000 })
+  assert.equal(result.status, 0, result.stderr)
+  const info = JSON.parse(result.stdout.trim())
+  assert.equal(info.ok, true)
+  assert.equal(info.files, 3)
+  assert.ok(info.skipped >= 4)
+  assert.ok(info.zipBytes > 0)
+  const listing = spawnSync(
+    python,
+    ['-c', 'import json,sys,zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))', target],
+    { encoding: 'utf8', timeout: 30000 },
+  )
+  assert.equal(listing.status, 0, listing.stderr)
+  assert.deepEqual(JSON.parse(listing.stdout).sort(), Object.keys(files).sort())
+  assert.ok(!JSON.parse(listing.stdout).some((name) => /\.zip$|~\$|打包文件|\.hidden/i.test(name)))
+})
 
 test('报错翻译：无声录播、鉴权、余额、限流、网络、下载、文件与未知机器码都变成可执行的中文提示', () => {
   assert.equal(humanizeError('自动总结失败：阿里云百炼转写失败：SUCCESS_WITH_NO_VALID_FRAGMENT'), NO_SPEECH_MESSAGE)

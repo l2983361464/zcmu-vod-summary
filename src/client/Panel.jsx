@@ -635,6 +635,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const [expandedCards, setExpandedCards] = useState(() => new Set())
   const [exportModes, setExportModes] = useState({})
   const [groupExporting, setGroupExporting] = useState('')
+  const [packBusy, setPackBusy] = useState(false)
 
   const [detailId, setDetailId] = useState('')
   const [detail, setDetail] = useState(null)
@@ -1352,6 +1353,31 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     }
   }
 
+  const packAllFiles = async () => {
+    if (packBusy) return
+    if (jobRunning) {
+      showToast('自动总结任务进行中，请等全部完成或取消后再打包，避免漏掉正在生成的笔记。')
+      return
+    }
+    setPackBusy(true)
+    try {
+      const res = await fetch('/zcmu-vod/pack-all', { method: 'POST', cache: 'no-store' })
+      let data = null
+      try {
+        data = await res.json()
+      } catch {
+        /* 非 JSON 错误 */
+      }
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      const skippedText = data.skipped ? `，跳过旧压缩包/临时文件 ${data.skipped} 个` : ''
+      showToast(`已打包 ${data.files} 个文件到「打包文件」：${data.fileName}${skippedText}${data.opened ? '；已打开所在文件夹。' : `；文件夹：${data.folder}`}`)
+    } catch (error) {
+      showToast(`打包失败：${String(error?.message ?? error)}`)
+    } finally {
+      setPackBusy(false)
+    }
+  }
+
   const tokenSaved = () => {
     setTokenInvalid(false)
     setCourses([])
@@ -1815,6 +1841,15 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
           </button>
         ))}
         <HealthChip health={health} onRetry={refreshHealth} />
+        <button
+          type="button"
+          className="zv-btn zv-pack-all"
+          onClick={packAllFiles}
+          disabled={packBusy || jobRunning}
+          title={jobRunning ? '自动总结任务进行中，完成后再打包全部文件' : '把笔记目录里所有课程的 Markdown、HTML、Word、试卷等文件按原目录结构打成一个 ZIP（旧压缩包不重复打包），完成后自动打开压缩包所在的文件夹'}
+        >
+          {packBusy ? '打包中…' : '打包所有文件'}
+        </button>
       </div>
 
       <div className="zv-list">
@@ -2165,6 +2200,7 @@ const STYLES = `
   font-size:11px;color:var(--dsw-alias-label-caption);padding-left:14px;white-space:nowrap}
 .zv-health-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .zv-health-bad{color:var(--dsw-alias-state-error-primary)}
+.zv-pack-all{flex:none;height:28px;margin-left:6px;padding:0 10px;font-size:11.5px}
 .zv-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 .zv-dot-bad{background:var(--dsw-alias-state-error-primary);

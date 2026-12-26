@@ -58,8 +58,9 @@ await esbuild.build({
 copyFileSync(join(here, 'src/host/transcribe.py'), join(here, 'lib/transcribe.py'))
 copyFileSync(join(here, 'src/host/frames.py'), join(here, 'lib/frames.py'))
 copyFileSync(join(here, 'src/host/docx_export.py'), join(here, 'lib/docx_export.py'))
+copyFileSync(join(here, 'src/host/pack_archive.py'), join(here, 'lib/pack_archive.py'))
 
-for (const file of ['lib/index.js', 'lib/client.js', 'lib/transcribe.py', 'lib/frames.py', 'lib/docx_export.py']) {
+for (const file of ['lib/index.js', 'lib/client.js', 'lib/transcribe.py', 'lib/frames.py', 'lib/docx_export.py', 'lib/pack_archive.py']) {
   const { size } = await import('node:fs/promises').then((m) => m.stat(join(here, file)))
   console.log(`${file}  ${(size / 1024).toFixed(1)} KB`)
 }

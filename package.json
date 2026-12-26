@@ -1,6 +1,6 @@
 {
   "name": "dsh-zcmu-vod-summary",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "description": "浙江中医药大学云课堂点播：同时保存并手动切换多个云课堂账号登录态，一键自动逐节总结整门课、即时归档、卡片右侧结构化本节小结、状态与转写标识、结束汇报云端费用。",
   "type": "module",
   "main": "lib/index.js",

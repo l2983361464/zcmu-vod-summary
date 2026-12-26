@@ -3,6 +3,7 @@
 // 路由：给「课堂总结」面板提供同源 API；数据落在 host 磁盘，桌面与手机访问同一 DSH 看到同一份记录
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -196,6 +197,7 @@ export function apply(ctx, config = {}) {
   const transcribeScript = fileURLToPath(new URL('./transcribe.py', import.meta.url))
   const framesScript = fileURLToPath(new URL('./frames.py', import.meta.url))
   const docxScript = fileURLToPath(new URL('./docx_export.py', import.meta.url))
+  const packScript = fileURLToPath(new URL('./pack_archive.py', import.meta.url))
 
   const store = new Store(join(dataDir, 'library.json'), { log })
   const accountStore = new AccountStore({ file: join(dataDir, 'accounts.json'), mirrorFile: tokenFile, log })
@@ -1615,6 +1617,69 @@ export function apply(ctx, config = {}) {
     }),
   )
 
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/zcmu-vod/pack-all',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+        try {
+          await autoSummary.initialize()
+          if (autoSummary.getState().active) {
+            return sendJson(res, 409, { ok: false, error: '自动总结任务进行中，请等全部完成或取消后再打包，避免漏掉正在生成的笔记。' })
+          }
+          if (!existsSync(notesDir)) return sendJson(res, 404, { ok: false, error: '还没有可打包的笔记文件。' })
+          const packagesDir = join(notesDir, '打包文件')
+          await mkdir(packagesDir, { recursive: true })
+          const at = new Date()
+          const pad = (value) => String(value).padStart(2, '0')
+          const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
+          let target = join(packagesDir, `全部课堂笔记-${stamp}.zip`)
+          if (existsSync(target)) target = join(packagesDir, `全部课堂笔记-${stamp}-${randomBytes(2).toString('hex')}.zip`)
+          const probe = await Promise.resolve(getProbe()).catch(() => null)
+          const python = pythonPath || probe?.python?.path || 'python'
+          const result = await spawnCapture(python, [packScript, notesDir, target], { timeoutMs: 5 * 60 * 1000 })
+          if (result.code !== 0) {
+            let detail = String(result.stderr || result.stdout || '').trim()
+            try {
+              const parsed = JSON.parse(detail.split(/\r?\n/).filter(Boolean).at(-1) || '{}')
+              if (parsed.error) detail = parsed.error
+            } catch {
+              /* 保留原始错误 */
+            }
+            return sendJson(res, 500, { ok: false, error: `打包失败：${detail || `Python 退出码 ${result.code}`}` })
+          }
+          const info = JSON.parse(String(result.stdout || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}')
+          if (!info.ok || !existsSync(target)) return sendJson(res, 500, { ok: false, error: '打包程序没有生成压缩包。' })
+          let opened = false
+          try {
+            const command = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open'
+            const args = process.platform === 'win32' ? [packagesDir] : process.platform === 'darwin' ? ['-R', target] : [packagesDir]
+            const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+            child.on('error', (error) => log.warn?.(`zcmu-vod-summary: 打开压缩包文件夹失败：${error?.message ?? error}`))
+            child.unref()
+            opened = Boolean(child.pid)
+          } catch (error) {
+            log.warn?.(`zcmu-vod-summary: 打开压缩包文件夹失败：${error?.message ?? error}`)
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            fileName: basename(target),
+            filePath: target,
+            folder: packagesDir,
+            files: Number(info.files) || 0,
+            skipped: Number(info.skipped) || 0,
+            sourceBytes: Number(info.bytes) || 0,
+            zipBytes: Number(info.zipBytes) || 0,
+            opened,
+          })
+        } catch (error) {
+          return sendJson(res, 500, { ok: false, error: `打包失败：${String(error?.message ?? error)}` })
+        }
+      },
+    }),
+  )
 
   disposers.push(
     ctx.webServer.register({
