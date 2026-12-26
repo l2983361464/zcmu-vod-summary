@@ -1621,25 +1621,30 @@ export function apply(ctx, config = {}) {
   disposers.push(
     ctx.webServer.register({
       kind: 'exact',
-      path: '/zcmu-vod/pack-all',
+      path: '/zcmu-vod/pack-course',
       handler: async (req, res) => {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
         try {
+          const body = JSON.parse((await readBody(req)) || '{}')
+          const courseName = tidy(String(body.courseName ?? ''), 60)
+          if (!courseName) return sendJson(res, 400, { ok: false, error: '请指定要打包的课程。' })
+          const courseDir = join(notesDir, courseName)
+          if (!existsSync(courseDir)) return sendJson(res, 404, { ok: false, error: `《${courseName}》还没有可打包的笔记文件。` })
           await autoSummary.initialize()
-          if (autoSummary.getState().active) {
-            return sendJson(res, 409, { ok: false, error: '自动总结任务进行中，请等全部完成或取消后再打包，避免漏掉正在生成的笔记。' })
+          const activeJob = autoSummary.getState()
+          if (activeJob.active && String(activeJob.job?.course?.name || '') === courseName) {
+            return sendJson(res, 409, { ok: false, error: `《${courseName}》正在自动总结，请等这门课全部完成或取消后再打包，避免漏掉正在生成的笔记。` })
           }
-          if (!existsSync(notesDir)) return sendJson(res, 404, { ok: false, error: '还没有可打包的笔记文件。' })
-          const packagesDir = join(notesDir, '打包文件')
+          const packagesDir = join(courseDir, '打包文件')
           await mkdir(packagesDir, { recursive: true })
           const at = new Date()
           const pad = (value) => String(value).padStart(2, '0')
           const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
-          let target = join(packagesDir, `全部课堂笔记-${stamp}.zip`)
-          if (existsSync(target)) target = join(packagesDir, `全部课堂笔记-${stamp}-${randomBytes(2).toString('hex')}.zip`)
+          let target = join(packagesDir, `${courseName}-全部文件-${stamp}.zip`)
+          if (existsSync(target)) target = join(packagesDir, `${courseName}-全部文件-${stamp}-${randomBytes(2).toString('hex')}.zip`)
           const probe = await Promise.resolve(getProbe()).catch(() => null)
           const python = pythonPath || probe?.python?.path || 'python'
-          const result = await spawnCapture(python, [packScript, notesDir, target], { timeoutMs: 5 * 60 * 1000 })
+          const result = await spawnCapture(python, [packScript, courseDir, target, '--prefix', courseName], { timeoutMs: 5 * 60 * 1000 })
           if (result.code !== 0) {
             let detail = String(result.stderr || result.stdout || '').trim()
             try {
@@ -1665,6 +1670,7 @@ export function apply(ctx, config = {}) {
           }
           return sendJson(res, 200, {
             ok: true,
+            courseName,
             fileName: basename(target),
             filePath: target,
             folder: packagesDir,

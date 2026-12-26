@@ -635,7 +635,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const [expandedCards, setExpandedCards] = useState(() => new Set())
   const [exportModes, setExportModes] = useState({})
   const [groupExporting, setGroupExporting] = useState('')
-  const [packBusy, setPackBusy] = useState(false)
+  const [packingCourses, setPackingCourses] = useState(() => new Set())
 
   const [detailId, setDetailId] = useState('')
   const [detail, setDetail] = useState(null)
@@ -1353,15 +1353,21 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     }
   }
 
-  const packAllFiles = async () => {
-    if (packBusy) return
-    if (jobRunning) {
-      showToast('自动总结任务进行中，请等全部完成或取消后再打包，避免漏掉正在生成的笔记。')
+  const packCourseFiles = async (group) => {
+    const key = group.key
+    if (packingCourses.has(key)) return
+    if (jobRunning && String(job?.course?.name || '') === String(group.name || '')) {
+      showToast(`《${group.name}》正在自动总结，请等这门课全部完成或取消后再打包，避免漏掉正在生成的笔记。`)
       return
     }
-    setPackBusy(true)
+    setPackingCourses((previous) => new Set(previous).add(key))
     try {
-      const res = await fetch('/zcmu-vod/pack-all', { method: 'POST', cache: 'no-store' })
+      const res = await fetch('/zcmu-vod/pack-course', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ courseName: group.name }),
+      })
       let data = null
       try {
         data = await res.json()
@@ -1370,11 +1376,15 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       }
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`)
       const skippedText = data.skipped ? `，跳过旧压缩包/临时文件 ${data.skipped} 个` : ''
-      showToast(`已打包 ${data.files} 个文件到「打包文件」：${data.fileName}${skippedText}${data.opened ? '；已打开所在文件夹。' : `；文件夹：${data.folder}`}`)
+      showToast(`已把《${group.name}》的 ${data.files} 个文件打包到「${group.name}\\打包文件」：${data.fileName}${skippedText}${data.opened ? '；已打开所在文件夹。' : `；文件夹：${data.folder}`}`)
     } catch (error) {
-      showToast(`打包失败：${String(error?.message ?? error)}`)
+      showToast(`打包《${group.name}》失败：${String(error?.message ?? error)}`)
     } finally {
-      setPackBusy(false)
+      setPackingCourses((previous) => {
+        const next = new Set(previous)
+        next.delete(key)
+        return next
+      })
     }
   }
 
@@ -1841,15 +1851,6 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
           </button>
         ))}
         <HealthChip health={health} onRetry={refreshHealth} />
-        <button
-          type="button"
-          className="zv-btn zv-pack-all"
-          onClick={packAllFiles}
-          disabled={packBusy || jobRunning}
-          title={jobRunning ? '自动总结任务进行中，完成后再打包全部文件' : '把笔记目录里所有课程的 Markdown、HTML、Word、试卷等文件按原目录结构打成一个 ZIP（旧压缩包不重复打包），完成后自动打开压缩包所在的文件夹'}
-        >
-          {packBusy ? '打包中…' : '打包所有文件'}
-        </button>
       </div>
 
       <div className="zv-list">
@@ -1882,6 +1883,8 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
           const briefCount = allCourseItems.filter((x) => x.hasConcise).length
           const exportMode = exportModes[group.key] || 'full'
           const wordBusy = groupExporting === `${group.key}:word`
+          const packBusy = packingCourses.has(group.key)
+          const courseJobRunning = jobRunning && String(job?.course?.name || '') === String(group.name || '')
           return (
             <section key={group.key} className="zv-folder">
               <div className="zv-folder-head">
@@ -1939,10 +1942,19 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
                     type="button"
                     className="zv-btn zv-folder-export"
                     onClick={() => exportGroupWord(group)}
-                    disabled={wordBusy}
+                    disabled={wordBusy || packBusy}
                     title="把本课程的所有笔记合并导出为一个 Word 文档"
                   >
                     {wordBusy ? '导出中…' : '导出 Word'}
+                  </button>
+                  <button
+                    type="button"
+                    className="zv-btn zv-folder-export zv-folder-pack"
+                    onClick={() => packCourseFiles(group)}
+                    disabled={packBusy || wordBusy || courseJobRunning}
+                    title={courseJobRunning ? `《${group.name}》正在自动总结，完成后再打包本课程全部文件` : `把《${group.name}》的 Markdown、HTML、Word、试卷等所有文件按原目录结构打成一个 ZIP（旧压缩包不重复打包），保存到本课程的「打包文件」文件夹并自动打开`}
+                  >
+                    {packBusy ? '打包中…' : '打包本课'}
                   </button>
                 </div>
               </div>
@@ -2200,7 +2212,6 @@ const STYLES = `
   font-size:11px;color:var(--dsw-alias-label-caption);padding-left:14px;white-space:nowrap}
 .zv-health-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .zv-health-bad{color:var(--dsw-alias-state-error-primary)}
-.zv-pack-all{flex:none;height:28px;margin-left:6px;padding:0 10px;font-size:11.5px}
 .zv-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 .zv-dot-bad{background:var(--dsw-alias-state-error-primary);

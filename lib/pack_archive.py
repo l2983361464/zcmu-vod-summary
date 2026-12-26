@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把笔记目录里的所有普通文件按原相对路径打成一个 Zip；跳过已有压缩包、临时锁文件和打包输出目录。"""
+"""把一门课程（或一个目录）里的普通文件按原相对路径打成一个 Zip；跳过已有压缩包、临时锁文件和打包输出目录。"""
 import argparse
 import json
 import os
@@ -17,9 +17,10 @@ SKIP_EXTENSIONS = {".zip", ".tmp", ".part", ".bak", ".crdownload"}
 SKIP_PREFIXES = ("~$", ".")
 
 
-def pack(source: Path, output: Path):
+def pack(source: Path, output: Path, prefix: str = ""):
     source = source.resolve()
     output = output.resolve()
+    prefix = prefix.strip("/\\")
     if not source.is_dir():
         raise RuntimeError(f"笔记目录不存在：{source}")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +69,7 @@ def pack(source: Path, output: Path):
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
             for path in files:
                 relative = path.relative_to(source).as_posix()
-                archive.write(path, relative)
+                archive.write(path, f"{prefix}/{relative}" if prefix else relative)
         os.replace(temp, output)
     except Exception:
         try:
@@ -90,9 +91,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source", help="要打包的笔记根目录")
     parser.add_argument("output", help="输出的 ZIP 完整路径")
+    parser.add_argument("--prefix", default="", help="可选：压缩包内顶层文件夹名（例如课程名）")
     args = parser.parse_args()
     try:
-        result = pack(Path(args.source), Path(args.output))
+        result = pack(Path(args.source), Path(args.output), args.prefix)
         print(json.dumps(result, ensure_ascii=False))
     except Exception as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False), file=sys.stderr)
