@@ -1068,8 +1068,8 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       : '本次目标是重新登录/更新当前选中的账号，请确认浏览器里登录的是同一个账号。'
     const prompt =
       `请立即完成浙江中医药大学云课堂的登录。用户已经点击了对应按钮，不需要用户再发消息；请不要把任务当作草稿等待确认。${accountRule}\n` +
-      `1. 立即用内置浏览器工具 ego_navigate 打开 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，让浏览器窗口直接显示云课堂登录页。账号、密码、验证码由用户本人只在浏览器页面中输入，你不要索取或复述。\n` +
-      `2. 不要向用户提问或等待对话回复。页面打开后，在本次任务内用 ego_js 检查 sessionStorage 的键 jy-mobile-resourcemanage-ui_UserState；解析 JSON 取 token。若尚无 token，用 ego_wait({ ms: 2500 }) 等待后再查，持续轮询最多 10 分钟，直到用户登录成功。\n` +
+      `1. 立即用内置浏览器工具 ego_navigate 打开 https://live.zcmu.edu.cn/#/login?redirect=%2F ，让浏览器窗口直接显示云课堂登录界面。账号、密码、验证码由用户本人只在浏览器页面中输入，你不要索取或复述。\n` +
+      `2. 不要向用户提问或等待对话回复。页面打开后，在本次任务内用 ego_js 检查当前标签的 sessionStorage：优先读取 sessionStorage.getItem("STORAGE_KEY_TOKEN")（新版登录页成功登录后把 token 字符串保存在这个键；如果值外层带引号或是 JSON，则解析出其中的字符串）；如果为空，再兼容读取旧版键 jy-mobile-resourcemanage-ui_UserState 并解析其中的 token。若尚无 token，用 ego_wait({ ms: 2500 }) 等待后再查，持续轮询最多 10 分钟，直到用户登录成功。\n` +
       `3. 取到 token 后立即调用工具 zcmu_vod_set_token(${saveArgs}) 校验并保存到指定账号槽位；绝不要把 token 显示或写入回复。\n` +
       `4. 只有确认 zcmu_vod_set_token 返回成功（ok:true）后，才自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
       `5. 若超时仍没有 token，保持浏览器和登录页打开，简短记录超时，不要关闭。`

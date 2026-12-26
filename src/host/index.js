@@ -1195,9 +1195,9 @@ export function apply(ctx, config = {}) {
     defineTool({
       name: 'zcmu_vod_set_token',
       description:
-        '保存云课堂登录 token。面板「在浏览器中登录」会后台自动提交登录任务，agent 在登录页用内置浏览器完成登录后调用本工具校验并保存，无需用户再发消息或手动复制。传入面板指定的 accountId 可更新该已保存账号，createNew=true 则新增账号并设为当前；不要把 token 显示或复述给用户。',
+        '保存云课堂登录 token。面板「在浏览器中登录」会后台自动提交登录任务，agent 打开 https://live.zcmu.edu.cn/#/login?redirect=%2F ，在登录页用内置浏览器完成登录后调用本工具校验并保存，无需用户再发消息或手动复制。传入面板指定的 accountId 可更新该已保存账号，createNew=true 则新增账号并设为当前；不要把 token 显示或复述给用户。',
       parameters: {
-        token: { type: 'string', required: true, description: '从 sessionStorage 的 jy-mobile-resourcemanage-ui_UserState 中解析出的 token' },
+        token: { type: 'string', required: true, description: '从云课堂登录页的 sessionStorage 取出的登录 token：新版读取 STORAGE_KEY_TOKEN；旧版兼容 jy-mobile-resourcemanage-ui_UserState 里的 token' },
         accountId: { type: 'string', description: '可选：面板指定的已保存账号 id（重新登录当前账号时传入）；省略则更新当前账号' },
         createNew: { type: 'boolean', description: '可选：true 表示新增一个云课堂账号并设为当前；若该账号已保存则只切换过去，不重复保存' },
       },
