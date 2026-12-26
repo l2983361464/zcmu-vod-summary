@@ -1,6 +1,6 @@
 # 云课堂课堂总结（dsh-zcmu-vod-summary）
 
-DeepSeek Harness 插件：把浙江中医药大学云课堂「点播」里的课堂转成可复习的笔记，并把每次记录归档在一个面板里。当前版本 **0.4.3**。
+DeepSeek Harness 插件：把浙江中医药大学云课堂「点播」里的课堂转成可复习的笔记，并把每次记录归档在一个面板里。当前版本 **0.4.4**。
 
 ## 现在怎么用
 
@@ -61,9 +61,16 @@ DeepSeek Harness 插件：把浙江中医药大学云课堂「点播」里的课
 
 云端转写会把本节课录播 URL 提交给所选厂商，请确认课程内容的使用许可。
 
-### 登录改走云课堂统一登录页（v0.4.3）
+### 登录改走带手机验证码的 CAS 统一身份认证（v0.4.4）
 
-点击「在浏览器中登录」「重新登录当前账号」或「＋ 添加账号」时，后台登录任务现在直接打开 `https://live.zcmu.edu.cn/#/login?redirect=%2F`，不再先进入旧点播列表页等待跳转。登录成功后优先读取新版页面写入 `sessionStorage.STORAGE_KEY_TOKEN` 的 token 字符串；若该键为空，仍兼容旧版 `jy-mobile-resourcemanage-ui_UserState` 里的 token。其余校验、按账号槽位保存、保存成功后关闭本次云课堂/CAS 标签、超时保留页面等流程不变。
+点击「在浏览器中登录」「重新登录当前账号」或「＋ 添加账号」时，后台登录任务直接打开带手机验证码入口的浙江中医药大学统一身份认证（CAS）页面：
+
+`https://cas.paas.zcmu.edu.cn/cas/login?service=https%3A%2F%2Fportal.paas.zcmu.edu.cn%2F%3Fpath%3Dhttps%3A%2F%2Fportal.paas.zcmu.edu.cn%2Fmain.html%23%2F`
+
+- 用户在 CAS 页面自行输入账号、密码、图形验证码或手机验证码，插件不读取、不代填、不保存这些凭据。
+- 登录成功后 CAS 通常先回到门户；后台任务检测到地址离开 CAS 登录页后，立即在同一标签进入旧版云课堂 `https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList`，复用 CAS 登录态自动换取点播所需 token。
+- 取 token 时优先解析旧版云课堂写入 `sessionStorage.jy-mobile-resourcemanage-ui_UserState` 的 `token`；仅在旧键为空时兼容新版 `STORAGE_KEY_TOKEN`。不再打开缺少手机验证码入口的 `live.zcmu.edu.cn/#/login` 新页面。
+- 「添加账号」时若浏览器因已有 CAS 单点登录直接进了旧账号而没有出现登录页，不会把旧账号误当新账号重复保存；用户可退出旧账号后在该浏览器窗口登录新账号。保存校验、按槽位保存、成功后关闭本次云课堂/CAS 标签、超时保留页面的规则不变。
 
 ### 节次状态图例独立成行（v0.4.2）
 
@@ -103,7 +110,7 @@ DeepSeek Harness 插件：把浙江中医药大学云课堂「点播」里的课
 
 顶部检测到未登录或 token 过期时，点 **「在浏览器中登录」**：插件会在宿主创建并自动提交一个后台登录任务，**不切换到会话、不填入草稿、不需要用户按回车**；课堂总结面板保持打开并显示「等待浏览器登录中…」。宿主环境装有 `dsh-ego-browser` 等内置浏览器工具时，会自动弹出云课堂统一身份认证登录页，用户只需在浏览器窗口里输入自己的账号、密码或验证码（凭据不经过插件）。
 
-后台登录任务直接打开 `https://live.zcmu.edu.cn/#/login?redirect=%2F`，在同一次执行内轮询页面 `sessionStorage`（最多约 10 分钟）：优先读取新版 `STORAGE_KEY_TOKEN`，兼容旧版 `jy-mobile-resourcemanage-ui_UserState`，登录成功后自动调用 `zcmu_vod_set_token` 校验并保存 token。**只有确认 token 校验并保存成功后**，它才自动关闭本次打开的所有云课堂/CAS 登录标签；浏览器窗口没有其他标签时会随之关闭，绝不关闭 DeepSeek Harness 或其他无关页面。若轮询超时未拿到 token，登录页会保持打开，方便继续操作。token 写入 `<dataDir>/token.txt`（权限 600，只保存会话 token，不保存账号、密码或验证码）；面板轮询课程接口，检测到可用后自动刷新课程列表并解除等待状态，无需回复“已登录”或手动刷新。「我已登录，刷新状态」仅作手动兜底，没有内置浏览器工具时可展开「手动粘贴 token」备用。
+后台登录任务先打开带手机验证码入口的 CAS 统一身份认证页 `https://cas.paas.zcmu.edu.cn/cas/login?service=https%3A%2F%2Fportal.paas.zcmu.edu.cn%2F%3Fpath%3Dhttps%3A%2F%2Fportal.paas.zcmu.edu.cn%2Fmain.html%23%2F`，在同一次执行内等待用户完成登录（最多约 10 分钟）。检测到离开 CAS 登录页后，再在同一标签进入旧版云课堂，优先解析 `sessionStorage.jy-mobile-resourcemanage-ui_UserState` 的 token（兼容新版 `STORAGE_KEY_TOKEN`），取到后自动调用 `zcmu_vod_set_token` 校验并保存。不再打开缺少手机验证码入口的 `live.zcmu.edu.cn/#/login`。**只有确认 token 校验并保存成功后**，它才自动关闭本次打开的所有云课堂/CAS 登录标签；浏览器窗口没有其他标签时会随之关闭，绝不关闭 DeepSeek Harness 或其他无关页面。若轮询超时未拿到 token，登录页会保持打开，方便继续操作。token 写入 `<dataDir>/token.txt`（权限 600，只保存会话 token，不保存账号、密码或验证码）；面板轮询课程接口，检测到可用后自动刷新课程列表并解除等待状态，无需回复“已登录”或手动刷新。「我已登录，刷新状态」仅作手动兜底，没有内置浏览器工具时可展开「手动粘贴 token」备用。
 
 ## Agent 工具
 

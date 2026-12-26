@@ -1063,16 +1063,18 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       : activeId
         ? `{ token: "<取到的 token>", accountId: ${JSON.stringify(activeId)} }`
         : '{ token: "<取到的 token>" }'
+    const casLoginUrl = 'https://cas.paas.zcmu.edu.cn/cas/login?service=https%3A%2F%2Fportal.paas.zcmu.edu.cn%2F%3Fpath%3Dhttps%3A%2F%2Fportal.paas.zcmu.edu.cn%2Fmain.html%23%2F'
     const accountRule = createNew
-      ? '本次目标是添加一个新账号。如果浏览器自动用已保存的旧账号进入了点播页，请先在云课堂或统一认证页面退出旧账号，直到出现登录页，再登录要新增的另一个账号；若重复登录同一个账号，插件只会切换过去，不会重复保存。'
+      ? '本次目标是添加一个新账号。如果打开 CAS 后没有出现登录页、而是自动用旧账号进入了门户，或在后续步骤里直接拿到了旧账号的 token，不要把它当成新账号保存；请保留浏览器窗口，让用户在页面退出旧账号或切换账号后，登录要新增的另一个账号。若重复登录同一个账号，插件只会切换过去，不会重复保存。'
       : '本次目标是重新登录/更新当前选中的账号，请确认浏览器里登录的是同一个账号。'
     const prompt =
       `请立即完成浙江中医药大学云课堂的登录。用户已经点击了对应按钮，不需要用户再发消息；请不要把任务当作草稿等待确认。${accountRule}\n` +
-      `1. 立即用内置浏览器工具 ego_navigate 打开 https://live.zcmu.edu.cn/#/login?redirect=%2F ，让浏览器窗口直接显示云课堂登录界面。账号、密码、验证码由用户本人只在浏览器页面中输入，你不要索取或复述。\n` +
-      `2. 不要向用户提问或等待对话回复。页面打开后，在本次任务内用 ego_js 检查当前标签的 sessionStorage：优先读取 sessionStorage.getItem("STORAGE_KEY_TOKEN")（新版登录页成功登录后把 token 字符串保存在这个键；如果值外层带引号或是 JSON，则解析出其中的字符串）；如果为空，再兼容读取旧版键 jy-mobile-resourcemanage-ui_UserState 并解析其中的 token。若尚无 token，用 ego_wait({ ms: 2500 }) 等待后再查，持续轮询最多 10 分钟，直到用户登录成功。\n` +
-      `3. 取到 token 后立即调用工具 zcmu_vod_set_token(${saveArgs}) 校验并保存到指定账号槽位；绝不要把 token 显示或写入回复。\n` +
-      `4. 只有确认 zcmu_vod_set_token 返回成功（ok:true）后，才自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
-      `5. 若超时仍没有 token，保持浏览器和登录页打开，简短记录超时，不要关闭。`
+      `1. 立即用内置浏览器工具 ego_navigate 打开 ${casLoginUrl} 。这是带手机验证码登录方式的浙江中医药大学统一身份认证（CAS）页面，应先让用户在这个页面登录；账号、密码、图形验证码、手机验证码等都由用户本人只在浏览器页面中输入，你不要索取、代填或复述。\n` +
+      `2. 不要向用户提问或等待对话回复。页面打开后，用 ego_wait({ ms: 2500 }) 后检查当前标签的 location.href：只要地址仍以 https://cas.paas.zcmu.edu.cn/cas/login 开头，就表示用户还没完成登录，继续每 2500ms 检查一次，总等待最多 10 分钟。若用户在 CAS 页面选择了手机验证码登录，请耐心等他完成，不要切换到别的登录页覆盖它。\n` +
+      `3. 一旦地址离开 CAS 登录页（登录成功后通常先回到 portal.paas.zcmu.edu.cn），说明统一身份认证已成功。立即在同一个标签用 ego_navigate 打开旧版云课堂入口 https://live.zcmu.edu.cn/jy-mobile-resourcemanage-ui/#/liveList ，让云课堂复用刚建立的 CAS 登录态自动进入点播页。然后检查当前标签的 sessionStorage：主要读取键 jy-mobile-resourcemanage-ui_UserState，解析其中 JSON 的 token；如果该键暂时为空，用 ego_wait({ ms: 2500 }) 后再查，最多再等约 60 秒，让旧版云课堂完成自动登录。不要先去 live.zcmu.edu.cn 根路径的 #/login 新登录页。仅当旧版键始终为空时，才兼容读取 sessionStorage.getItem("STORAGE_KEY_TOKEN")（若外层带引号或 JSON 就解析出字符串）。\n` +
+      `4. 取到 token 后立即调用工具 zcmu_vod_set_token(${saveArgs}) 校验并保存到指定账号槽位；绝不要把 token 显示或写入回复。\n` +
+      `5. 只有确认 zcmu_vod_set_token 返回成功（ok:true）后，才自动关闭本次登录浏览器：先调用 ego_tabs({ action: "list" }) 查看本次任务空间的标签，找出 url 属于 live.zcmu.edu.cn 或 cas.paas.zcmu.edu.cn 的登录/认证/回调标签，再逐个调用 ego_tabs({ action: "close", targetId: "<对应 targetId>" })；如仍有云课堂相关标签则重复到全部关闭。只关闭本次云课堂登录相关标签，绝不能关闭 DeepSeek Harness 或其他无关标签；若该浏览器窗口已没有标签，让它随之关闭。随后简短记录“token 已保存，登录页已关闭”。\n` +
+      `6. 若超过 10 分钟仍停留在 CAS 登录页或仍没有 token，保持浏览器和登录页打开，简短记录超时，不要关闭。`
     const ok = await startLogin(prompt)
     if (!ok) {
       setLoginBusy(false)
