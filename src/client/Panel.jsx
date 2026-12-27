@@ -1,6 +1,6 @@
 // 课堂总结面板：选课 → 选节次 → 生成笔记；下方是已保存的笔记库（搜索/筛选/详情/回到会话）。
 // 样式都用 DSH 的 --dsw-* 设计令牌，自动跟随浅色/深色主题。
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from './markdown.js'
 import { noteToPlainText, renderGroupStandaloneHtml, renderStandaloneHtml } from './note.js'
 import {
@@ -781,6 +781,9 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const [accountState, setAccountState] = useState({ activeId: '', max: 5, accounts: [] })
   const [, setBriefVersion] = useState(0)
   const loginIntentRef = useRef(null)
+  const rootRef = useRef(null)
+  const listScrollRef = useRef(0)
+  const restoreScrollRef = useRef(null)
   const pollRef = useRef(null)
   const loginPollRef = useRef(null)
   const briefCacheRef = useRef(new Map())
@@ -1279,6 +1282,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   }
 
   const openDetail = useCallback(async (id) => {
+    listScrollRef.current = rootRef.current?.scrollTop || 0
     setDetailId(id)
     setDetail(null)
     setTranscriptText('')
@@ -1298,6 +1302,29 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     }
   }, [])
 
+  const backToList = () => {
+    restoreScrollRef.current = listScrollRef.current
+    setDetailId('')
+    setDetail(null)
+    setTranscriptText('')
+    setDetailError('')
+    setViewMode('full')
+    refreshLibrary({ quiet: true })
+  }
+
+  useLayoutEffect(() => {
+    if (detailId || restoreScrollRef.current === null) return undefined
+    const saved = restoreScrollRef.current
+    restoreScrollRef.current = null
+    const root = rootRef.current
+    if (!root) return undefined
+    root.scrollTop = saved
+    const frame = window.requestAnimationFrame(() => {
+      if (rootRef.current === root) root.scrollTop = saved
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [detailId])
+
   const removeItem = async (item) => {
     if (!item) return
     const ok = window.confirm(`删除《${item.title || item.courseName}》的总结记录和转录稿？`)
@@ -1305,9 +1332,11 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     try {
       await getJson(`/zcmu-vod/item?id=${encodeURIComponent(item.id)}`, { method: 'DELETE' })
       if (detailId === item.id) {
+        restoreScrollRef.current = listScrollRef.current
         setDetailId('')
         setDetail(null)
         setTranscriptText('')
+        setDetailError('')
       }
       await refreshLibrary({ quiet: true })
     } catch (err) {
@@ -1557,10 +1586,10 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
 
   if (detailId) {
     return (
-      <div className="zv-root">
+      <div className="zv-root" ref={rootRef}>
         <style>{STYLES}</style>
         <header className="zv-head zv-detail-head">
-          <button type="button" className="zv-back" onClick={() => { setDetailId(''); setDetail(null); setTranscriptText(''); setViewMode('full'); refreshLibrary({ quiet: true }) }}>
+          <button type="button" className="zv-back" onClick={backToList}>
             ← 返回
           </button>
           <div className="zv-head-main">
@@ -1731,7 +1760,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   }
 
   return (
-    <div className="zv-root">
+    <div className="zv-root" ref={rootRef}>
       <style>{STYLES}</style>
       <header className="zv-head">
         <div className="zv-head-main">
