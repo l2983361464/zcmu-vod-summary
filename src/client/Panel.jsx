@@ -1542,6 +1542,14 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   }
 
   const needLogin = Boolean(tokenInvalid || (health && health.token && !health.token.ok))
+  // 过期标记可能来自旧 token；后台重新捕获或用户自行登录后，即使错过登录轮询也要自动复查并恢复绿色状态。
+  useEffect(() => {
+    if (!needLogin) return undefined
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') refreshHealth()
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [needLogin, refreshHealth])
   const savedAccounts = accountState.accounts
   const activeAccount = savedAccounts.find((account) => account.id === accountState.activeId) || null
   const activeAccountLabel = activeAccount?.label || ''
