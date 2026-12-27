@@ -34,6 +34,13 @@ const DETAILED_SPEC = `详细版采用「单堂课复习笔记」结构，必须
 ## 数据来源与不确定项
 （写明转写方式；若未提供课件 OCR，要注明课件未识别；列出转录不确定、同音错字及材料缺口）`
 
+const DERIVE_SYSTEM_PROMPT = [
+  '你是浙江中医药大学云课堂的严谨复习笔记编辑。',
+  '本次不是重新听课，而是把用户已经生成的一版课堂笔记转换成另一版。你唯一的信息来源是用户消息中【已有笔记全文】，不得使用外部知识、课堂转录稿或课件补充。',
+  '不得编造老师原话、知识细节、考试信息、时间点、页码、例题或答案；已有笔记里的不确定、待确认和转录误差提示必须保留，不能升级成确定事实。',
+  '只输出转换后的最终 Markdown 笔记，不要输出思考过程、开场白、解释或代码围栏。',
+].join('\n')
+
 const CONCISE_SPEC = `精简版采用唯一的「分级精简版」结构：
 - 一级标题写《课程名》· 上课时间 第N节 分级精简版；开头引用块写明转写方式与依据边界。
 - 包含以下二级标题：
@@ -112,6 +119,51 @@ export function buildSummaryRequest({ record, transcript, slidesText, sourceText
     outputRule(mode),
   ].join('\n')
   return { system: SYSTEM_PROMPT, user, material }
+}
+
+// 已有其中一版时，只把已有笔记交给模型转换成另一版；不提供转录稿、不读转录文件，也不触发云转写。
+export function buildDerivationRequest({ record, from, to, note }) {
+  if (!['full', 'brief'].includes(from) || !['full', 'brief'].includes(to) || from === to) {
+    throw new Error('版本转换的已有版本和目标版本必须是 full 与 brief 之间互相转换')
+  }
+  const existing = cleanText(note)
+  if (!existing) throw new Error(`已有的${MODE_LABEL[from]}正文为空，无法转换`)
+  const fromLabel = MODE_LABEL[from]
+  const toLabel = MODE_LABEL[to]
+  const lines = [
+    `【课节】${recordLabel(record)}`,
+    `【已有版本】${fromLabel}`,
+    `【目标版本】${toLabel}`,
+    '【说明】本次不提供课堂转录稿或课件，也不重新看课；下面已有笔记是唯一材料。',
+    '',
+    `【已有${fromLabel}全文开始】`,
+    existing,
+    `【已有${fromLabel}全文结束】`,
+    '',
+    `【转换要求】把已有${fromLabel}转换成${toLabel}。`,
+    '1. 只能使用已有笔记里的事实、术语、数字、例题、答案和提示。不得补充笔记外的知识，不得编造老师原话、时间点、页码、考试信息或课堂细节。',
+    '2. 保留已有笔记的转写来源说明、限制条件、不确定项和存疑标记，不要删掉或改写成确定事实。',
+  ]
+  if (to === 'brief') {
+    lines.push(
+      '3. 这是压缩改写：保留原有层级、逻辑与限定词，删除重复和口语化铺陈，但不能改变原意或夸大重要程度。',
+      '4. ★★★ 只能来自已有详细版中明确写为老师亲口强调、明确要求掌握或考试提示的内容；原有推断或普通重点不得升级成★★★。没有标明原话级别时，归入较低等级或注明依据已有详细版整理。',
+      '5. 时间点只沿用已有笔记中已有的；没有时间依据就不要新增 [mm:ss]，可写“依据已有详细版整理”。',
+      '6. 开头引用块写明转写方式与依据边界，并注明“本精简版由已生成的详细版整理，未重新读取课堂转录稿或课件；原始转写方式与不确定项沿用详细版”。',
+      '',
+      CONCISE_SPEC,
+    )
+  } else {
+    lines.push(
+      '3. 这是把较短的已有精简版重新组织、展开为更易复习的详细版。可以拆分、重排和解释已有要点，但不能把精简版没有记录的细节补成事实。',
+      '4. 教学流程只能按已有精简版实际出现的顺序或时间点整理；缺少具体时间或整堂课逐分钟流程时，在对应位置明确写“已有精简版未记录具体时间/完整流程”，不得编造 [mm:ss]。',
+      '5. 例题、答案、老师原话、考试信息等如果已有精简版没有记录，须在对应小节如实说明“已有精简版未包含这部分细节”，不能自行造题冒充课堂原题。自测题可以基于已有知识点设计3–6题并附简要答案，但必须标明是自测练习、不是老师课堂原题，答案须能由已有笔记直接支持。',
+      '6. 在开头或“数据来源与不确定项”中写明：本详细版由已生成的精简版整理，未重新读取课堂转录稿或课件；因来源篇幅有限，课堂流程、原话和例题细节可能不完整。',
+      '',
+      DETAILED_SPEC,
+    )
+  }
+  return { system: DERIVE_SYSTEM_PROMPT, user: lines.join('\n'), sourceChars: existing.length, from, to }
 }
 
 export function buildChunkExtractionRequest({ record, sourceText, material, index, total }) {
@@ -228,6 +280,14 @@ function modeForVersions(versions) {
   return versions.length > 1 ? 'both' : versions[0]
 }
 
+export function deriveSourceFor(record, versions, regenerate = false) {
+  if (regenerate || !Array.isArray(versions) || versions.length !== 1) return ''
+  const target = versions[0]
+  if (target !== 'full' && target !== 'brief') return ''
+  const source = target === 'brief' ? 'full' : 'brief'
+  return hasVersion(record, source) ? source : ''
+}
+
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
 }
@@ -340,14 +400,17 @@ export class AutoSummaryRunner {
     const items = []
     for (const lesson of targets) {
       const courseId = String(lesson.courseId)
-      const versions = versionsToGenerate(mode, this.store.get(courseId), regenerate === true)
+      const existingRecord = this.store.get(courseId)
+      const versions = versionsToGenerate(mode, existingRecord, regenerate === true)
       if (!versions.length) continue
+      const deriveFrom = deriveSourceFor(existingRecord, versions, regenerate === true)
       items.push({
         courseId,
-        title: this.store.get(courseId)?.title || `${lesson.courseName || courseName || '云课堂'} · ${lesson.begin || ''}`,
+        title: existingRecord?.title || `${lesson.courseName || courseName || '云课堂'} · ${lesson.begin || ''}`,
         begin: lesson.begin || '',
         letiNumber: Number(lesson.leti) || 0,
         versions,
+        deriveFrom,
         status: 'pending',
         stage: '',
         error: '',
@@ -533,7 +596,49 @@ export class AutoSummaryRunner {
     return parseSummaryOutput(raw, mode)
   }
 
+  async #convertExistingVersion(active, item, signal) {
+    const { job } = active
+    const id = item.courseId
+    const record = this.store.get(id)
+    const from = item.deriveFrom
+    const to = item.versions[0]
+    if (!record) throw new Error('要转换的笔记记录不存在或已被删除')
+    const existing = cleanText(from === 'full' ? record.summary : record.conciseSummary)
+    if (!existing) throw new Error(`已有的${MODE_LABEL[from]}正文为空，无法转换`)
+    item.stage = `由已有${MODE_LABEL[from]}生成${MODE_LABEL[to]}`
+    item.strategy = `derive-${to}-from-${from}`
+    item.source = record.source || ''
+    item.provider = record.provider || ''
+    item.sourceText = `已有${MODE_LABEL[from]}（版本转换，未重新读取转录稿或课件）`
+    item.transcriptChars = 0
+    item.inputChars = existing.length
+    await this.#save(job)
+    const request = buildDerivationRequest({ record, from, to, note: existing })
+    const info = active.info
+    const contextWindow = Number(info?.context?.contextWindow) || 128_000
+    const configuredMax = Number(this.config.summaryMaxTokens) || 0
+    const outputReserve = configuredMax || Math.min(Number(info?.defaultMaxTokens) || 32_768, 32_768)
+    const inputBudget = Math.max(8_000, contextWindow - outputReserve - 2_048)
+    if (estimateTokens(request.system + '\n' + request.user) > inputBudget) {
+      throw new Error(`已有${MODE_LABEL[from]}太长，超出当前模型上下文，无法直接转换；请换上下文更大的模型`)
+    }
+    const raw = await this.#callWithRetry(active, request.system, request.user, signal)
+    if (signal.aborted) throw abortError()
+    const result = parseSummaryOutput(raw, to)
+    item.stage = '保存笔记'
+    await this.#save(job)
+    const saved = await this.saveNote({
+      id,
+      ...(to === 'full' ? { summary: result.summary } : { conciseSummary: result.conciseSummary }),
+    })
+    item.summaryChars = saved.summaryChars
+    item.conciseChars = saved.conciseChars
+    item.filePath = saved.filePath || ''
+    item.warnings = Array.isArray(saved.artifactErrors) ? saved.artifactErrors : []
+  }
+
   async #runLesson(active, item, signal) {
+    if (item.deriveFrom) return this.#convertExistingVersion(active, item, signal)
     const { job } = active
     const id = item.courseId
     item.stage = '准备材料'
@@ -608,7 +713,7 @@ export class AutoSummaryRunner {
         const beforeCost = job.cost.totalCny
         item.status = 'running'
         item.startedAt = this.iso()
-        item.stage = '准备材料'
+        item.stage = item.deriveFrom ? `由已有${MODE_LABEL[item.deriveFrom]}生成${MODE_LABEL[item.versions[0]]}` : '准备材料'
         job.currentId = item.courseId
         await this.#save(job)
         try {
@@ -622,15 +727,18 @@ export class AutoSummaryRunner {
           this.#recordFailure(item, error, aborted)
           if (aborted) job.cancelled += 1
           else job.failed += 1
-          await this.store
-            .upsert({
-              id: item.courseId,
-              status: 'failed',
-              stage: '',
-              error: aborted ? '已取消自动总结' : `自动总结失败：${item.error}`,
-              errorDetail: item.errorDetail || '',
-            })
-            .catch(() => {})
+          // 版本转换失败或取消时保留原版本和已总结状态，不因附加转换拖坏已有笔记；任务卡仍单独显示这次失败/取消。
+          if (!item.deriveFrom) {
+            await this.store
+              .upsert({
+                id: item.courseId,
+                status: 'failed',
+                stage: '',
+                error: aborted ? '已取消自动总结' : `自动总结失败：${item.error}`,
+                errorDetail: item.errorDetail || '',
+              })
+              .catch(() => {})
+          }
         }
         item.stage = ''
         item.finishedAt = this.iso()

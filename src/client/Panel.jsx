@@ -33,9 +33,9 @@ const GEN_MODES = [
 ]
 
 const GEN_MODE_HINTS = {
-  full: '只生成详细版（单堂课复习笔记）',
-  brief: '只生成精简版（分级精简版）',
-  both: '同一堂课同时生成详细版和精简版',
+  full: '只生成详细版；若已有精简版，会直接由精简版整理，不重读课堂',
+  brief: '只生成精简版；若已有详细版，会直接由详细版压缩，不重读课堂',
+  both: '补齐缺少的版本：已有一版时直接转换另一版，两版都没有才重新读取课堂',
 }
 
 async function getJson(path, options) {
@@ -636,6 +636,7 @@ function AutoJobCard({ job, onCancel, onDismiss, cancelBusy }) {
   const percent = job.total ? Math.max(0, Math.min(100, Math.round((processed / job.total) * 100))) : 0
   const failedItems = (job.items || []).filter((item) => item.status === 'failed')
   const warningItems = (job.items || []).filter((item) => item.warnings?.length)
+  const derivedItems = (job.items || []).filter((item) => item.deriveFrom)
   const statusLabel = running
     ? '正在自动总结'
     : job.status === 'cancelled'
@@ -678,7 +679,7 @@ function AutoJobCard({ job, onCancel, onDismiss, cancelBusy }) {
           ? current
             ? `正在处理：${current.title || current.begin || current.courseId} · ${current.stage || '准备中'}`
             : '正在准备第一节…'
-          : `本次生成：${job.modeLabel || job.mode} · ${job.regenerate ? '覆盖对应版本' : '仅补齐缺少的版本'}`}
+          : `本次生成：${job.modeLabel || job.mode} · ${job.regenerate ? '覆盖对应版本' : '仅补齐缺少的版本'}${derivedItems.length ? ` · 其中 ${derivedItems.length} 节直接由已有版本转换，不重读转录稿、不调用云端转写` : ''}`}
       </div>
       {job.status === 'failed' && job.error ? <div className="zv-job-error">{job.error}</div> : null}
       {failedItems.length ? (
@@ -724,7 +725,7 @@ function AutoJobCard({ job, onCancel, onDismiss, cancelBusy }) {
                   <div key={`${item.courseId}-${index}`}>
                     {item.title || item.begin || item.courseId}：{item.provider === 'dashscope' ? '阿里云百炼' : item.provider === 'tencent' ? '腾讯云' : item.provider} · 音频 {formatDuration(item.durationSec)} · {formatCny(item.costCny)}{item.durationSource === 'segments' ? '（按文稿末时间估算时长）' : ''}
                   </div>
-                )) : <div>本次没有新增云端转写（复用了已存转录稿、平台字幕或本地转写）。</div>}
+                )) : <div>本次没有新增云端转写（直接转换已有笔记时不读取转录稿；生成新总结时则复用已存的转录稿、平台字幕或本地转写）。</div>}
                 <div>转写估算 {formatCny(asr?.totalCny)}</div>
               </div>
             </div>
@@ -1092,7 +1093,11 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
       })
       setJob(data.job || null)
       setJobDismissed(false)
-      showToast(okMessage)
+      const derived = (data.job?.items || []).filter((item) => item.deriveFrom)
+      const derivedHint = derived.length
+        ? ` 其中 ${derived.length} 节直接由已有笔记转换（${[...new Set(derived.map((item) => `${item.deriveFrom === 'full' ? '详细版' : '精简版'}→${item.deriveFrom === 'full' ? '精简版' : '详细版'}`))].join('、')}），不重新读取转录稿或课件。`
+        : ''
+      showToast(`${okMessage}${derivedHint}`)
     } catch (err) {
       showToast(`无法开始自动总结：${String(err?.message ?? err)}`)
     } finally {
@@ -1119,21 +1124,22 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   const startLesson = () => {
     if (!selectedCourse || !selectedLesson) return
     return startAutoJob(
-      { teclId: selectedCourse.teclId, courseName: selectedCourse.name, lessonIds: [selectedLesson.courseId], mode: genMode, regenerate: true },
-      '已开始自动总结这堂课；无需发送提示词，完成后会直接显示在笔记库。',
+      { teclId: selectedCourse.teclId, courseName: selectedCourse.name, lessonIds: [selectedLesson.courseId], mode: genMode, regenerate: false },
+      '已开始处理这堂课的所选版本；无需发送提示词，完成后会直接显示在笔记库。',
     )
   }
 
-  const startRecord = (record) => {
+  const startRecord = (record, { mode = genMode, regenerate = false } = {}) => {
     if (!record) return
     const teclId = record.teclId || courses.find((course) => course.name === record.courseName)?.teclId
     if (!teclId) {
       showToast('找不到该记录所属的课程 teclId，请刷新课程列表后重试。')
       return
     }
+    const targetLabel = mode === 'brief' ? '精简版' : '详细版'
     return startAutoJob(
-      { teclId, courseName: record.courseName || '', lessonIds: [record.id || record.courseId], mode: genMode, regenerate: true },
-      '已开始自动总结这堂课；无需发送提示词，完成后会直接显示。',
+      { teclId, courseName: record.courseName || '', lessonIds: [record.id || record.courseId], mode, regenerate },
+      `已开始生成${targetLabel}；已有另一版时会直接由它整理，不重读课堂，完成后会直接显示。`,
     )
   }
 
@@ -1310,6 +1316,8 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
   }
 
   const hasConcise = Boolean(detail?.conciseSummary)
+  const hasDetailed = Boolean(String(detail?.summary || '').trim())
+  const missingVersion = detail?.status === 'summarized' && hasDetailed !== hasConcise ? (hasDetailed ? 'brief' : 'full') : ''
   const showingBrief = viewMode === 'brief' && hasConcise
   const activeSummary = showingBrief ? detail.conciseSummary : detail?.summary || ''
   const renderedSummary = useMemo(() => renderMarkdown(activeSummary), [activeSummary])
@@ -1575,6 +1583,17 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
                   精简版
                 </button>
               </div>
+            ) : null}
+            {missingVersion ? (
+              <button
+                type="button"
+                className="zv-btn zv-btn-primary"
+                title={missingVersion === 'brief' ? '只把已有详细版压缩为精简版，不重新读取转录稿或课件，也不调用云端转写' : '只由已有精简版整理详细版，不重新读取转录稿或课件；精简版未记录的细节会如实标明，不能凭空补写'}
+                onClick={() => startRecord(detail, { mode: missingVersion, regenerate: false })}
+                disabled={jobRunning || jobStarting}
+              >
+                {jobRunning ? '已有任务运行中' : missingVersion === 'brief' ? '生成精简版（不重读课堂）' : '生成详细版（不重读课堂）'}
+              </button>
             ) : null}
             {activeSummary ? (
               <button

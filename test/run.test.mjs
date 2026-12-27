@@ -21,8 +21,10 @@ import { AccountStore, labelFromToken, tokenSubject } from '../src/host/accounts
 import { humanizeError, extractTechnicalDetail, NO_SPEECH_MESSAGE } from '../src/shared/human-errors.js'
 import {
   AutoSummaryRunner,
+  buildDerivationRequest,
   buildSummaryRequest,
   composeMaterial,
+  deriveSourceFor,
   estimateTokens,
   parseSummaryOutput,
   splitTextForBudget,
@@ -488,6 +490,164 @@ test('任务记录：重启后回收中断任务，保留已完成条目', async
   assert.deepEqual(recovered.items.map((item) => item.status), ['success', 'failed', 'skipped'])
 })
 
+test('版本转换：只有一版时确定转换方向；明确重新生成时不走转换', () => {
+  const fullOnly = { status: 'summarized', summary: '详细版原文', conciseSummary: '' }
+  const briefOnly = { status: 'summarized', summary: '', conciseSummary: '精简版原文' }
+  assert.equal(deriveSourceFor(fullOnly, ['brief']), 'full')
+  assert.equal(deriveSourceFor(briefOnly, ['full']), 'brief')
+  assert.equal(deriveSourceFor(fullOnly, ['full', 'brief']), '')
+  assert.equal(deriveSourceFor(fullOnly, ['brief'], true), '')
+  assert.equal(deriveSourceFor({ status: 'failed', summary: '旧详细稿', conciseSummary: '' }, ['brief']), '')
+  assert.equal(deriveSourceFor(briefOnly, ['brief']), '')
+})
+
+test('版本转换提示词：详细版→精简版只压缩已有内容，精简版→详细版明确缺口不编造', () => {
+  const record = { courseName: '测试课程', beginText: '2026-12-24 10:00', letiNumber: 3 }
+  const detailed = '# 详细版\n\n## 一句话主题\n只讲测试知识。\n\n## 老师反复强调 / 考试提示\n- 老师明确说：定义必须会背。'
+  const toBrief = buildDerivationRequest({ record, from: 'full', to: 'brief', note: detailed })
+  assert.match(toBrief.system, /不是重新听课/)
+  assert.match(toBrief.system, /唯一的信息来源/)
+  assert.ok(toBrief.user.includes('【已有详细版全文开始】'))
+  assert.ok(toBrief.user.includes(detailed))
+  assert.match(toBrief.user, /不提供课堂转录稿或课件/)
+  assert.match(toBrief.user, /由已生成的详细版整理，未重新读取课堂转录稿或课件/)
+  assert.match(toBrief.user, /★★★ 只能来自已有详细版中明确写为老师亲口强调/)
+  assert.match(toBrief.user, /时间点只沿用已有笔记中已有的/)
+  assert.ok(toBrief.user.includes('## ★★★ 非常重要（老师亲口明确说）'))
+  assert.ok(!toBrief.user.includes('【课堂转录稿全文开始】'))
+  assert.equal(toBrief.sourceChars, detailed.length)
+
+  const concise = '# 精简版\n\n## 先记这一句\n只讲测试知识，老师说定义必须会背。\n\n## ★★★ 非常重要（老师亲口明确说）\n- 定义必须会背。'
+  const toFull = buildDerivationRequest({ record, from: 'brief', to: 'full', note: concise })
+  assert.ok(toFull.user.includes('【已有精简版全文开始】'))
+  assert.ok(toFull.user.includes(concise))
+  assert.match(toFull.user, /缺少具体时间.*明确写.*未记录具体时间/)
+  assert.match(toFull.user, /不能自行造题冒充课堂原题/)
+  assert.match(toFull.user, /必须标明是自测练习、不是老师课堂原题/)
+  assert.match(toFull.user, /由已生成的精简版整理，未重新读取课堂转录稿或课件/)
+  assert.ok(toFull.user.includes('## 本节学习目标'))
+  assert.ok(toFull.user.includes('## 数据来源与不确定项'))
+  assert.ok(!toFull.user.includes('【课堂转录稿全文开始】'))
+  assert.throws(() => buildDerivationRequest({ record, from: 'brief', to: 'brief', note: concise }), /互相转换/)
+  assert.throws(() => buildDerivationRequest({ record, from: 'full', to: 'brief', note: '   ' }), /正文为空/)
+})
+
+test('自动总结：已有详细版时只把详细版交给模型生成精简版，不准备材料、不读转录稿、不调用云转写', async (t) => {
+  const calls = []
+  const detailed = '# 测试课程 详细版\n\n## 一句话主题\n老师讲解测试知识，并明确要求记住核心定义。\n\n## 数据来源与不确定项\n云端转写，部分同音字待确认。'
+  const concise = '# 《测试课程》· 2026-12-24 10:00 第1节 分级精简版\n\n> 本精简版由已生成的详细版整理，未重新读取课堂转录稿或课件；原始转写方式与不确定项沿用详细版。\n\n## 先记这一句\n老师明确要求记住核心定义。\n\n## ★★★ 非常重要（老师亲口明确说）\n- **核心定义**：老师明确要求记住。\n\n## 分级边界\n仅据已有详细版整理，未新增事实。'
+  const { runner, store, jobs, saved } = await makeRunner(t, {
+    recordIds: ['301'],
+    llm: async function* (options) {
+      calls.push(options)
+      yield { type: 'text-delta', text: concise }
+      yield { type: 'usage', usage: { inputTokens: 420, outputTokens: 180, cacheReadTokens: 0 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  await store.upsert({ id: '301', status: 'summarized', summary: detailed, conciseSummary: '' })
+  let prepared = 0
+  let read = 0
+  runner.prepareLesson = async () => {
+    prepared += 1
+    throw new Error('不应准备材料')
+  }
+  runner.readTranscript = async () => {
+    read += 1
+    throw new Error('不应读取转录稿')
+  }
+  const job = await runner.start({ teclId: '9', courseName: '测试课程', lessons: [{ courseId: '301', leti: 1 }], mode: 'brief', regenerate: false })
+  assert.equal(job.total, 1)
+  assert.equal(job.items[0].deriveFrom, 'full')
+  assert.deepEqual(job.items[0].versions, ['brief'])
+  await runner.waitForIdle()
+  const state = runner.getState()
+  assert.equal(state.job.status, 'completed')
+  assert.equal(state.job.completed, 1)
+  assert.equal(state.job.items[0].strategy, 'derive-brief-from-full')
+  assert.equal(prepared, 0)
+  assert.equal(read, 0)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].system, /不是重新听课/)
+  assert.ok(calls[0].messages[0].content[0].text.includes(detailed))
+  assert.ok(!calls[0].messages[0].content[0].text.includes('【课堂转录稿全文开始】'))
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].conciseSummary, concise)
+  assert.ok(!Object.prototype.hasOwnProperty.call(saved[0], 'summary'))
+  assert.equal(store.get('301').summary, detailed)
+  assert.equal(store.get('301').conciseSummary, concise)
+  assert.equal(state.job.cost.llm.calls, 1)
+  assert.equal(state.job.cost.asr.calls, 0)
+  assert.equal(jobs.get('summary-test').items[0].sourceText, '已有详细版（版本转换，未重新读取转录稿或课件）')
+})
+
+test('自动总结：只有一个精简版时也能直接整理成详细版，并保留精简版原文', async (t) => {
+  const calls = []
+  const concise = '# 精简版\n\n## 先记这一句\n这堂课只讲了两个步骤，第一步观察，第二步记录。\n\n## ★★ 重点\n- 先观察再记录。\n\n## 分级边界\n分钟级流程未记录。'
+  const detailed = '# 测试课程 详细版\n\n> 本详细版由已生成的精简版整理，未重新读取课堂转录稿或课件；课堂流程、原话和例题细节可能不完整。\n\n## 一句话主题\n本课讲观察与记录两个步骤。\n\n## 本节学习目标\n掌握先观察再记录的顺序。\n\n## 教学流程\n| 时间 | 内容 |\n| --- | --- |\n| 已有精简版未记录具体时间 | 先观察再记录 |\n\n## 核心知识点\n先观察，再记录。\n\n## 课上例题与答案\n已有精简版未包含完整例题与答案。\n\n## 易错点\n不要把顺序颠倒。\n\n## 老师反复强调 / 考试提示\n已有精简版未记录老师原话或考试提示。\n\n## 自测题与简要答案\n1. 先做什么？答：观察。这是自测练习，不是老师课堂原题。\n\n## 数据来源与不确定项\n由已有精简版整理，完整课堂细节未记录。'
+  const { runner, store, saved } = await makeRunner(t, {
+    recordIds: ['302'],
+    llm: async function* (options) {
+      calls.push(options)
+      yield { type: 'text-delta', text: detailed }
+      yield { type: 'usage', usage: { inputTokens: 300, outputTokens: 260 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  await store.upsert({ id: '302', status: 'summarized', summary: '', conciseSummary: concise })
+  let prepared = 0
+  runner.prepareLesson = async () => {
+    prepared += 1
+    throw new Error('不应准备材料')
+  }
+  let read = 0
+  runner.readTranscript = async () => {
+    read += 1
+    throw new Error('不应读取转录稿')
+  }
+  const job = await runner.start({ teclId: '9', courseName: '测试课程', lessons: [{ courseId: '302', leti: 1 }], mode: 'both', regenerate: false })
+  assert.equal(job.items[0].deriveFrom, 'brief')
+  assert.deepEqual(job.items[0].versions, ['full'])
+  await runner.waitForIdle()
+  const state = runner.getState()
+  assert.equal(state.job.ok, true)
+  assert.equal(state.job.items[0].strategy, 'derive-full-from-brief')
+  assert.equal(prepared, 0)
+  assert.equal(read, 0)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].messages[0].content[0].text, /已有精简版未记录具体时间/)
+  assert.ok(calls[0].messages[0].content[0].text.includes(concise))
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].summary, detailed)
+  assert.ok(!Object.prototype.hasOwnProperty.call(saved[0], 'conciseSummary'))
+  assert.equal(store.get('302').conciseSummary, concise)
+  assert.equal(store.get('302').summary, detailed)
+  assert.equal(state.job.cost.asr.calls, 0)
+})
+
+test('版本转换失败或取消时保留原版本与已总结状态，不把旧笔记标成失败', async (t) => {
+  const detailed = '# 已有详细版\n\n## 一句话主题\n这是原有且有效的详细版正文，不应因附加转换失败而被破坏。'
+  const { runner, store } = await makeRunner(t, {
+    recordIds: ['303'],
+    llm: async function* () {
+      yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 0 } }
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', message: '模拟转换调用失败' } } }
+    },
+  })
+  await store.upsert({ id: '303', status: 'summarized', summary: detailed, conciseSummary: '', error: '' })
+  await runner.start({ teclId: '9', courseName: '测试课程', lessons: [{ courseId: '303', leti: 1 }], mode: 'brief', regenerate: false })
+  await runner.waitForIdle()
+  const state = runner.getState()
+  assert.equal(state.job.failed, 1)
+  assert.equal(state.job.items[0].deriveFrom, 'full')
+  assert.equal(state.job.items[0].status, 'failed')
+  assert.match(state.job.items[0].error, /模拟转换调用失败/)
+  const record = store.get('303')
+  assert.equal(record.status, 'summarized')
+  assert.equal(record.summary, detailed)
+  assert.equal(record.conciseSummary,'')
+})
+
 async function makeRunner(t, { llm, modelInfo, config = {}, prepareAudit, recordIds = ['101', '102'] } = {}) {
   const dir = await tempDir(t)
   const store = new Store(join(dir, 'library.json'), { log: { warn() {} } })
@@ -520,8 +680,11 @@ async function makeRunner(t, { llm, modelInfo, config = {}, prepareAudit, record
     readTranscript: async () => ({ segments: [{ start: 0, end: 10, text: '第一段课堂内容。' }, { start: 60, end: 120, text: '最后一行内容不可截断。' }] }),
     saveNote: async (args) => {
       saved.push(args)
-      const updated = await store.upsert({ id: args.id, status: 'summarized', summary: args.summary || '', conciseSummary: args.conciseSummary || '', error: '' })
-      return { summaryChars: updated.summary.length, conciseChars: updated.conciseSummary.length, artifactErrors: [] }
+      const patch = { id: args.id, status: 'summarized', error: '' }
+      if (Object.prototype.hasOwnProperty.call(args, 'summary')) patch.summary = args.summary || ''
+      if (Object.prototype.hasOwnProperty.call(args, 'conciseSummary')) patch.conciseSummary = args.conciseSummary || ''
+      const updated = await store.upsert(patch)
+      return { summaryChars: String(updated.summary || '').length, conciseChars: String(updated.conciseSummary || '').length, artifactErrors: [] }
     },
     now: () => OFFPEAK,
     newId: () => 'summary-test',
