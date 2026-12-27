@@ -1267,6 +1267,20 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  function openLocalFolder(folder, revealFile = '') {
+    try {
+      const command = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open'
+      const args = process.platform === 'darwin' && revealFile ? ['-R', revealFile] : [folder]
+      const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+      child.on('error', (error) => log.warn?.(`zcmu-vod-summary: 打开文件夹失败：${error?.message ?? error}`))
+      child.unref()
+      return Boolean(child.pid)
+    } catch (error) {
+      log.warn?.(`zcmu-vod-summary: 打开文件夹失败：${error?.message ?? error}`)
+      return false
+    }
+  }
+
   const disposers = []
 
   disposers.push(
@@ -1628,8 +1642,12 @@ export function apply(ctx, config = {}) {
           const body = JSON.parse((await readBody(req)) || '{}')
           const courseName = tidy(String(body.courseName ?? ''), 60)
           if (!courseName) return sendJson(res, 400, { ok: false, error: '请指定要打包的课程。' })
+          const scope = String(body.scope ?? 'all')
+          if (!['all', 'html', 'word'].includes(scope)) return sendJson(res, 400, { ok: false, error: '未知的打包类型。' })
+          const scopeLabels = { all: '全部资料', html: 'HTML 页面', word: 'Word 文档' }
+          const fileLabels = { all: '全部文件', html: 'HTML', word: 'Word' }
           const courseDir = join(notesDir, courseName)
-          if (!existsSync(courseDir)) return sendJson(res, 404, { ok: false, error: `《${courseName}》还没有可打包的笔记文件。` })
+          if (!existsSync(courseDir)) return sendJson(res, 404, { ok: false, error: `《${courseName}》还没有可打包的资料。` })
           await autoSummary.initialize()
           const activeJob = autoSummary.getState()
           if (activeJob.active && String(activeJob.job?.course?.name || '') === courseName) {
@@ -1640,11 +1658,11 @@ export function apply(ctx, config = {}) {
           const at = new Date()
           const pad = (value) => String(value).padStart(2, '0')
           const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
-          let target = join(packagesDir, `${courseName}-全部文件-${stamp}.zip`)
-          if (existsSync(target)) target = join(packagesDir, `${courseName}-全部文件-${stamp}-${randomBytes(2).toString('hex')}.zip`)
+          let target = join(packagesDir, `${courseName}-${fileLabels[scope]}-${stamp}.zip`)
+          if (existsSync(target)) target = join(packagesDir, `${courseName}-${fileLabels[scope]}-${stamp}-${randomBytes(2).toString('hex')}.zip`)
           const probe = await Promise.resolve(getProbe()).catch(() => null)
           const python = pythonPath || probe?.python?.path || 'python'
-          const result = await spawnCapture(python, [packScript, courseDir, target, '--prefix', courseName], { timeoutMs: 5 * 60 * 1000 })
+          const result = await spawnCapture(python, [packScript, courseDir, target, '--prefix', courseName, '--kind', scope], { timeoutMs: 5 * 60 * 1000 })
           if (result.code !== 0) {
             let detail = String(result.stderr || result.stdout || '').trim()
             try {
@@ -1657,20 +1675,12 @@ export function apply(ctx, config = {}) {
           }
           const info = JSON.parse(String(result.stdout || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}')
           if (!info.ok || !existsSync(target)) return sendJson(res, 500, { ok: false, error: '打包程序没有生成压缩包。' })
-          let opened = false
-          try {
-            const command = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open'
-            const args = process.platform === 'win32' ? [packagesDir] : process.platform === 'darwin' ? ['-R', target] : [packagesDir]
-            const child = spawn(command, args, { detached: true, stdio: 'ignore' })
-            child.on('error', (error) => log.warn?.(`zcmu-vod-summary: 打开压缩包文件夹失败：${error?.message ?? error}`))
-            child.unref()
-            opened = Boolean(child.pid)
-          } catch (error) {
-            log.warn?.(`zcmu-vod-summary: 打开压缩包文件夹失败：${error?.message ?? error}`)
-          }
+          const opened = openLocalFolder(packagesDir, target)
           return sendJson(res, 200, {
             ok: true,
             courseName,
+            scope,
+            scopeLabel: scopeLabels[scope],
             fileName: basename(target),
             filePath: target,
             folder: packagesDir,
@@ -1681,7 +1691,32 @@ export function apply(ctx, config = {}) {
             opened,
           })
         } catch (error) {
-          return sendJson(res, 500, { ok: false, error: `打包失败：${String(error?.message ?? error)}` })
+          return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    }),
+  )
+
+  disposers.push(
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/zcmu-vod/course-folder',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+        try {
+          const body = JSON.parse((await readBody(req)) || '{}')
+          const courseName = tidy(String(body.courseName ?? ''), 60)
+          if (!courseName) return sendJson(res, 400, { ok: false, error: '请指定课程。' })
+          const target = String(body.target ?? 'course')
+          if (!['course', 'packages'].includes(target)) return sendJson(res, 400, { ok: false, error: '未知的文件夹类型。' })
+          const courseDir = join(notesDir, courseName)
+          if (!existsSync(courseDir)) return sendJson(res, 404, { ok: false, error: `《${courseName}》的文件夹还不存在。` })
+          const folder = target === 'packages' ? join(courseDir, '打包文件') : courseDir
+          if (target === 'packages') await mkdir(folder, { recursive: true })
+          const opened = openLocalFolder(folder)
+          return sendJson(res, 200, { ok: true, courseName, target, folder, opened })
+        } catch (error) {
+          return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
         }
       },
     }),

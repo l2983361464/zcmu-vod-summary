@@ -239,7 +239,7 @@ function fakeToken(sub, suffix = 'a') {
   return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub, iat: 1 })}.${suffix}`
 }
 
-test('按课程打包：只压本课程的 MD/HTML/Word/试卷并带课程顶层目录，其他课程不混入', async (t) => {
+test('按课程打包：全部/仅HTML/仅Word三种范围均排除 Markdown，只含本课程并保留课程顶层目录', async (t) => {
   const python = process.env.ZCMU_TEST_PYTHON || 'python'
   const available = spawnSync(python, ['--version'], { encoding: 'utf8' })
   if (available.error || available.status !== 0) {
@@ -252,8 +252,13 @@ test('按课程打包：只压本课程的 MD/HTML/Word/试卷并带课程顶层
   const source = join(notesRoot, courseName)
   const files = {
     'md/第一课.md': '# 第一课\n',
+    'md/旧稿.MD': '# 旧稿\n',
     '精简版/第一课.html': '<h1>第一课</h1>',
-    '试卷/答案.md': '参考答案',
+    '详细版/第一课.htm': '<h1>详细版</h1>',
+    '详细版/第一课.docx': 'fake docx',
+    '旧版/第一课.doc': 'fake doc',
+    '试卷/参考答案.pdf': 'fake pdf',
+    '试卷/说明.md': '不应打包',
   }
   for (const [relative, text] of Object.entries(files)) {
     const full = join(source, ...relative.split('/'))
@@ -262,7 +267,7 @@ test('按课程打包：只压本课程的 MD/HTML/Word/试卷并带课程顶层
   }
   const otherCourse = join(notesRoot, '课程B', 'md')
   await mkdir(otherCourse, { recursive: true })
-  await writeFile(join(otherCourse, '别的课.md'), '不应混入', 'utf8')
+  await writeFile(join(otherCourse, '别的课.html'), '不应混入', 'utf8')
   const packageDir = join(source, '打包文件')
   await mkdir(packageDir, { recursive: true })
   await writeFile(join(packageDir, '旧包.zip'), 'old archive')
@@ -270,24 +275,37 @@ test('按课程打包：只压本课程的 MD/HTML/Word/试卷并带课程顶层
   await writeFile(join(source, '试卷', 'OLD.ZIP'), 'old')
   await writeFile(join(source, '~$第一课.docx'), 'lock')
   await writeFile(join(source, '.hidden'), 'hidden')
-  const target = join(packageDir, `${courseName}-全部文件-测试.zip`)
   const script = fileURLToPath(new URL('../src/host/pack_archive.py', import.meta.url))
-  const result = spawnSync(python, [script, source, target, '--prefix', courseName], { encoding: 'utf8', timeout: 30000 })
-  assert.equal(result.status, 0, result.stderr)
-  const info = JSON.parse(result.stdout.trim())
-  assert.equal(info.ok, true)
-  assert.equal(info.files, 3)
-  assert.ok(info.skipped >= 4)
-  assert.ok(info.zipBytes > 0)
-  const listing = spawnSync(
-    python,
-    ['-c', 'import json,sys,zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))', target],
-    { encoding: 'utf8', timeout: 30000 },
-  )
-  assert.equal(listing.status, 0, listing.stderr)
-  const names = JSON.parse(listing.stdout).sort()
-  assert.deepEqual(names, Object.keys(files).map((relative) => `${courseName}/${relative}`).sort())
-  assert.ok(!names.some((name) => /课程B|\.zip$|~\$|打包文件|\.hidden/i.test(name)))
+  const run = (kind, fileName) => {
+    const target = join(packageDir, fileName)
+    const args = [script, source, target, '--prefix', courseName]
+    if (kind) args.push('--kind', kind)
+    const result = spawnSync(python, args, { encoding: 'utf8', timeout: 30000 })
+    assert.equal(result.status, 0, result.stderr)
+    const info = JSON.parse(result.stdout.trim())
+    const listing = spawnSync(
+      python,
+      ['-c', 'import json,sys,zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))', target],
+      { encoding: 'utf8', timeout: 30000 },
+    )
+    assert.equal(listing.status, 0, listing.stderr)
+    return { info, names: JSON.parse(listing.stdout).sort() }
+  }
+  const all = run('', `${courseName}-全部文件-测试.zip`)
+  assert.equal(all.info.ok, true)
+  assert.equal(all.info.files, 5)
+  assert.ok(all.info.skipped >= 8)
+  assert.ok(all.info.zipBytes > 0)
+  const expected = (pattern) => Object.keys(files).filter((relative) => pattern.test(relative)).map((relative) => `${courseName}/${relative}`).sort()
+  assert.deepEqual(all.names, expected(/\.(?:html?|docx?|pdf)$/i))
+  assert.ok(!all.names.some((name) => /\.md$/i.test(name)))
+  assert.ok(!all.names.some((name) => /课程B|\.zip$|~\$|打包文件|\.hidden/i.test(name)))
+  const html = run('html', `${courseName}-HTML-测试.zip`)
+  assert.deepEqual(html.names, expected(/\.html?$/i))
+  const word = run('word', `${courseName}-Word-测试.zip`)
+  assert.deepEqual(word.names, expected(/\.docx?$/i))
+  assert.ok([...all.names, ...html.names, ...word.names].every((name) => name.startsWith(`${courseName}/`)))
+  assert.ok(![...html.names, ...word.names].some((name) => /\.md$|课程B|\.zip$|~\$|\.hidden/i.test(name)))
 })
 
 test('报错翻译：无声录播、鉴权、余额、限流、网络、下载、文件与未知机器码都变成可执行的中文提示', () => {

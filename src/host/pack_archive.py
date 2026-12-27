@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把一门课程（或一个目录）里的普通文件按原相对路径打成一个 Zip；跳过已有压缩包、临时锁文件和打包输出目录。"""
+"""把一门课程里的成品文件按原相对路径打成 ZIP；所有模式都排除 Markdown、旧压缩包、临时文件和输出目录。"""
 import argparse
 import json
 import os
@@ -13,16 +13,32 @@ for stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-SKIP_EXTENSIONS = {".zip", ".tmp", ".part", ".bak", ".crdownload"}
+SKIP_EXTENSIONS = {".zip", ".tmp", ".part", ".bak", ".crdownload", ".md", ".markdown", ".mdown", ".mkd"}
+WORD_EXTENSIONS = {".docx", ".doc"}
+HTML_EXTENSIONS = {".html", ".htm"}
 SKIP_PREFIXES = ("~$", ".")
+KIND_LABEL = {"all": "成品资料", "html": "HTML 文件", "word": "Word 文档"}
 
 
-def pack(source: Path, output: Path, prefix: str = ""):
+def allowed(path: Path, kind: str) -> bool:
+    suffix = path.suffix.lower()
+    if suffix in SKIP_EXTENSIONS:
+        return False
+    if kind == "html":
+        return suffix in HTML_EXTENSIONS
+    if kind == "word":
+        return suffix in WORD_EXTENSIONS
+    return True
+
+
+def pack(source: Path, output: Path, prefix: str = "", kind: str = "all"):
     source = source.resolve()
     output = output.resolve()
     prefix = prefix.strip("/\\")
+    if kind not in KIND_LABEL:
+        raise RuntimeError(f"不支持的打包类型：{kind}")
     if not source.is_dir():
-        raise RuntimeError(f"笔记目录不存在：{source}")
+        raise RuntimeError(f"课程目录不存在：{source}")
     output.parent.mkdir(parents=True, exist_ok=True)
     excluded_dir = output.parent
     temp = output.with_name(f".{output.name}.{os.getpid()}.tmp")
@@ -50,7 +66,7 @@ def pack(source: Path, output: Path, prefix: str = ""):
             if path.is_symlink() or not path.is_file():
                 skipped += 1
                 continue
-            if name.startswith(SKIP_PREFIXES) or path.suffix.lower() in SKIP_EXTENSIONS:
+            if name.startswith(SKIP_PREFIXES) or not allowed(path, kind):
                 skipped += 1
                 continue
             try:
@@ -64,7 +80,7 @@ def pack(source: Path, output: Path, prefix: str = ""):
 
     total_bytes = sum(path.stat().st_size for path in files)
     if not files:
-        raise RuntimeError("笔记目录里没有可打包的文件")
+        raise RuntimeError(f"本课程还没有可打包的{KIND_LABEL[kind]}（Markdown 不参与打包）")
     try:
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
             for path in files:
@@ -79,6 +95,7 @@ def pack(source: Path, output: Path, prefix: str = ""):
         raise
     return {
         "ok": True,
+        "kind": kind,
         "files": len(files),
         "skipped": skipped,
         "bytes": total_bytes,
@@ -89,12 +106,13 @@ def pack(source: Path, output: Path, prefix: str = ""):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("source", help="要打包的笔记根目录")
+    parser.add_argument("source", help="要打包的课程目录")
     parser.add_argument("output", help="输出的 ZIP 完整路径")
     parser.add_argument("--prefix", default="", help="可选：压缩包内顶层文件夹名（例如课程名）")
+    parser.add_argument("--kind", choices=sorted(KIND_LABEL), default="all", help="all=全部成品（不含 Markdown）；html=仅 HTML；word=仅 Word")
     args = parser.parse_args()
     try:
-        result = pack(Path(args.source), Path(args.output), args.prefix)
+        result = pack(Path(args.source), Path(args.output), args.prefix, args.kind)
         print(json.dumps(result, ensure_ascii=False))
     except Exception as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False), file=sys.stderr)

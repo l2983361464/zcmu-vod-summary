@@ -123,6 +123,119 @@ function downloadTextFile(name, content, type) {
   downloadBlobFile(name, new Blob([content], { type }))
 }
 
+function CoursePackMenu({ group, busy, wordBusy, courseJobRunning, onPack, onOpenFolder }) {
+  const [open, setOpen] = useState(false)
+  const [placement, setPlacement] = useState('down')
+  const rootRef = useRef(null)
+  const triggerRef = useRef(null)
+  const toggleMenu = () => {
+    if (!open) {
+      const rect = triggerRef.current?.getBoundingClientRect()
+      if (rect) {
+        const spaceBelow = window.innerHeight - rect.bottom
+        const spaceAbove = rect.top
+        setPlacement(spaceBelow < 345 && spaceAbove > spaceBelow ? 'up' : 'down')
+      }
+    }
+    setOpen((value) => !value)
+  }
+  useEffect(() => {
+    if (!open) return undefined
+    const onPointerDown = (event) => {
+      if (!rootRef.current?.contains(event.target)) setOpen(false)
+    }
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      triggerRef.current?.focus()
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+  const packDisabled = busy || wordBusy || courseJobRunning
+  const choose = (handler) => {
+    setOpen(false)
+    handler()
+  }
+  const packTitle = courseJobRunning ? `《${group.name}》正在自动总结，完成后再打包` : wordBusy ? '本课正在导出 Word，请稍后再打包' : '把本课程成品按原目录结构打成 ZIP；所有打包均不包含 Markdown'
+  return (
+    <div className={`zv-pack-menu-wrap${open ? ' is-open' : ''}`} ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="zv-btn zv-folder-export zv-pack-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={toggleMenu}
+        title="选择打包类型，或直接打开本课文件夹"
+      >
+        {busy ? '打包中…' : '打包本课'}
+        <span className="zv-pack-caret" aria-hidden="true">▾</span>
+      </button>
+      {open ? (
+        <div className={`zv-pack-menu is-${placement}`} role="menu" aria-label={`${group.name} 打包与文件夹选项`}>
+          <div className="zv-pack-menu-heading">
+            <span>打包下载</span>
+            <em>所有压缩包均不含 Markdown</em>
+          </div>
+          <button type="button" role="menuitem" className="zv-pack-menu-item" disabled={packDisabled} title={packTitle} onClick={() => choose(() => onPack('all'))}>
+            <span className="zv-pack-item-icon is-zip" aria-hidden="true">ZIP</span>
+            <span className="zv-pack-item-text">
+              <strong>全部资料</strong>
+              <small>HTML、Word、试卷等成品，按原目录结构打包</small>
+            </span>
+          </button>
+          <button type="button" role="menuitem" className="zv-pack-menu-item" disabled={packDisabled} title={packTitle} onClick={() => choose(() => onPack('html'))}>
+            <span className="zv-pack-item-icon is-html" aria-hidden="true">HTML</span>
+            <span className="zv-pack-item-text">
+              <strong>仅 HTML 页面</strong>
+              <small>只打包适合用浏览器直接打开的 .html 文件</small>
+            </span>
+          </button>
+          <button type="button" role="menuitem" className="zv-pack-menu-item" disabled={packDisabled} title={packTitle} onClick={() => choose(() => onPack('word'))}>
+            <span className="zv-pack-item-icon is-word" aria-hidden="true">DOC</span>
+            <span className="zv-pack-item-text">
+              <strong>仅 Word 文档</strong>
+              <small>只打包可继续编辑的 .docx / .doc 文件</small>
+            </span>
+          </button>
+          <div className="zv-pack-menu-sep" role="separator" />
+          <div className="zv-pack-menu-heading">
+            <span>直接访问</span>
+            <em>不生成压缩包，直接打开文件夹</em>
+          </div>
+          <button type="button" role="menuitem" className="zv-pack-menu-item" onClick={() => choose(() => onOpenFolder('course'))}>
+            <span className="zv-pack-item-icon is-folder" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+              </svg>
+            </span>
+            <span className="zv-pack-item-text">
+              <strong>打开本课文件夹</strong>
+              <small>直接查看这门课的 HTML、Word、试卷和各版本目录</small>
+            </span>
+          </button>
+          <button type="button" role="menuitem" className="zv-pack-menu-item" onClick={() => choose(() => onOpenFolder('packages'))}>
+            <span className="zv-pack-item-icon is-folder" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+              </svg>
+            </span>
+            <span className="zv-pack-item-text">
+              <strong>打开打包文件夹</strong>
+              <small>直接查看这门课已经生成的 ZIP 压缩包</small>
+            </span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function StatusBadge({ status, stage, statusText }) {
   const meta = statusOf(status, statusText)
   const extra = status === 'working' ? stageOf(stage) : ''
@@ -1353,7 +1466,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     }
   }
 
-  const packCourseFiles = async (group) => {
+  const packCourseFiles = async (group, scope = 'all') => {
     const key = group.key
     if (packingCourses.has(key)) return
     if (jobRunning && String(job?.course?.name || '') === String(group.name || '')) {
@@ -1366,7 +1479,7 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         cache: 'no-store',
-        body: JSON.stringify({ courseName: group.name }),
+        body: JSON.stringify({ courseName: group.name, scope }),
       })
       let data = null
       try {
@@ -1375,8 +1488,8 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
         /* 非 JSON 错误 */
       }
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-      const skippedText = data.skipped ? `，跳过旧压缩包/临时文件 ${data.skipped} 个` : ''
-      showToast(`已把《${group.name}》的 ${data.files} 个文件打包到「${group.name}\\打包文件」：${data.fileName}${skippedText}${data.opened ? '；已打开所在文件夹。' : `；文件夹：${data.folder}`}`)
+      const noun = data.scope === 'html' ? 'HTML 页面' : data.scope === 'word' ? 'Word 文档' : '成品文件'
+      showToast(`已把《${group.name}》的 ${data.files} 个 ${noun} 打包到「${group.name}\\打包文件」：${data.fileName}，已自动排除 Markdown、旧压缩包和临时文件${data.opened ? '；已打开所在文件夹。' : `；文件夹：${data.folder}`}`)
     } catch (error) {
       showToast(`打包《${group.name}》失败：${String(error?.message ?? error)}`)
     } finally {
@@ -1385,6 +1498,28 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
         next.delete(key)
         return next
       })
+    }
+  }
+
+  const openCourseFolder = async (group, target = 'course') => {
+    try {
+      const res = await fetch('/zcmu-vod/course-folder', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ courseName: group.name, target }),
+      })
+      let data = null
+      try {
+        data = await res.json()
+      } catch {
+        /* 非 JSON 错误 */
+      }
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+      const label = target === 'packages' ? '打包文件夹' : '本课文件夹'
+      showToast(data.opened ? `已打开《${group.name}》的${label}：${data.folder}` : `未能自动打开资源管理器；${label}位置：${data.folder}`)
+    } catch (error) {
+      showToast(`打开《${group.name}》文件夹失败：${String(error?.message ?? error)}`)
     }
   }
 
@@ -1947,15 +2082,14 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
                   >
                     {wordBusy ? '导出中…' : '导出 Word'}
                   </button>
-                  <button
-                    type="button"
-                    className="zv-btn zv-folder-export zv-folder-pack"
-                    onClick={() => packCourseFiles(group)}
-                    disabled={packBusy || wordBusy || courseJobRunning}
-                    title={courseJobRunning ? `《${group.name}》正在自动总结，完成后再打包本课程全部文件` : `把《${group.name}》的 Markdown、HTML、Word、试卷等所有文件按原目录结构打成一个 ZIP（旧压缩包不重复打包），保存到本课程的「打包文件」文件夹并自动打开`}
-                  >
-                    {packBusy ? '打包中…' : '打包本课'}
-                  </button>
+                  <CoursePackMenu
+                    group={group}
+                    busy={packBusy}
+                    wordBusy={wordBusy}
+                    courseJobRunning={courseJobRunning}
+                    onPack={(scope) => packCourseFiles(group, scope)}
+                    onOpenFolder={(target) => openCourseFolder(group, target)}
+                  />
                 </div>
               </div>
               {open ? (
@@ -2228,6 +2362,32 @@ const STYLES = `
 .zv-folder-tools{flex:0 1 auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
 .zv-folder-version{height:28px;width:auto;min-width:116px;padding:0 6px;font-size:11.5px}
 .zv-folder-export{height:28px;padding:0 9px;font-size:11.5px;flex:none}
+.zv-pack-menu-wrap{position:relative;display:inline-flex;flex:none}
+.zv-pack-menu-wrap.is-open{z-index:90}
+.zv-pack-trigger{gap:5px}
+.zv-pack-trigger[aria-expanded="true"]{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base)}
+.zv-pack-caret{font-size:9px;line-height:1;opacity:.72;transform:translateY(-1px)}
+.zv-pack-menu{position:absolute;right:0;top:calc(100% + 7px);z-index:90;width:326px;max-width:calc(100vw - 32px);box-sizing:border-box;
+  padding:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:11px;background:var(--dsw-alias-bg-base);
+  box-shadow:0 12px 32px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.08);display:flex;flex-direction:column;gap:1px;cursor:default}
+.zv-pack-menu.is-up{top:auto;bottom:calc(100% + 7px)}
+.zv-pack-menu-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 4px;font-size:10.5px;font-weight:700;color:var(--dsw-alias-label-secondary);letter-spacing:.03em}
+.zv-pack-menu-heading em{font-style:normal;font-weight:400;font-size:10px;color:var(--dsw-alias-label-caption);white-space:nowrap}
+.zv-pack-menu-item{display:flex;align-items:flex-start;gap:9px;width:100%;box-sizing:border-box;padding:7px 8px;border:0;border-radius:7px;
+  background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}
+.zv-pack-menu-item:hover:not(:disabled),.zv-pack-menu-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover);outline:none}
+.zv-pack-menu-item:disabled{opacity:.42;cursor:not-allowed}
+.zv-pack-item-icon{flex:none;width:32px;height:32px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;
+  box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);
+  font-size:8px;font-weight:800;letter-spacing:.015em;line-height:1}
+.zv-pack-item-icon.is-zip{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 32%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 9%,var(--dsw-alias-bg-base))}
+.zv-pack-item-icon.is-html{color:#c2410c;border-color:color-mix(in srgb,#ea580c 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,#ea580c 9%,var(--dsw-alias-bg-base))}
+.zv-pack-item-icon.is-word{color:#2563eb;border-color:color-mix(in srgb,#2563eb 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,#2563eb 9%,var(--dsw-alias-bg-base))}
+.zv-pack-item-icon.is-folder{color:var(--dsw-alias-label-tertiary)}
+.zv-pack-item-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.zv-pack-item-text strong{font-size:12px;font-weight:600;line-height:1.45;color:var(--dsw-alias-label-primary)}
+.zv-pack-item-text small{font-size:10.5px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
+.zv-pack-menu-sep{height:1px;margin:4px 6px;background:var(--dsw-alias-border-l1)}
 .zv-folder-chev{flex:none;display:inline-block;font-size:11px;color:var(--dsw-alias-label-caption);transition:transform .15s}
 .zv-folder-chev.is-open{transform:rotate(90deg)}
 .zv-folder-icon{flex:none;display:inline-flex;color:var(--dsw-alias-label-secondary)}
