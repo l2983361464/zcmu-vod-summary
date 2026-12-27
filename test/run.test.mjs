@@ -692,6 +692,54 @@ async function makeRunner(t, { llm, modelInfo, config = {}, prepareAudit, record
   return { runner, store, jobs, saved }
 }
 
+test('自动停止：中止当前模型调用、跳过后续节次、保留已完成笔记且不把取消标成失败', async (t) => {
+  let startedResolve
+  const started = new Promise((resolve) => {
+    startedResolve = resolve
+  })
+  let sawAbort = false
+  const { runner, store, jobs } = await makeRunner(t, {
+    llm: async function* (options) {
+      startedResolve()
+      await new Promise((resolve, reject) => {
+        const onAbort = () => {
+          sawAbort = true
+          const error = new Error('aborted')
+          error.name = 'AbortError'
+          reject(error)
+        }
+        if (options.signal?.aborted) onAbort()
+        else options.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  runner.prepareLesson = async ({ courseId }) => {
+    await store.upsert({ id: courseId, status: 'working', stage: 'transcribe', error: '' })
+    return { id: courseId, source: 'cloud', sourceText: '阿里云百炼 · Paraformer', provider: 'dashscope' }
+  }
+  const job = await runner.start({ teclId: '9', courseName: '测试课程', lessons: [{ courseId: '101', leti: 1 }, { courseId: '102', leti: 2 }], mode: 'full' })
+  await started
+  assert.equal(runner.cancel(job.id), true)
+  await runner.waitForIdle()
+  const state = runner.getState()
+  assert.equal(sawAbort, true)
+  assert.equal(state.active, false)
+  assert.equal(state.job.status, 'cancelled')
+  assert.equal(state.job.ok, false)
+  assert.equal(state.job.completed, 0)
+  assert.equal(state.job.cancelled, 1)
+  assert.equal(state.job.failed, 0)
+  assert.deepEqual(state.job.items.map((item) => item.status), ['cancelled', 'skipped'])
+  assert.equal(state.job.items[0].error, '已取消')
+  assert.equal(state.job.items[1].error, '任务已取消')
+  assert.equal(store.get('101').status, 'transcribed')
+  assert.notEqual(store.get('101').status, 'failed')
+  assert.equal(store.get('102').status, 'transcribed')
+  assert.equal(jobs.get(job.id).status, 'cancelled')
+  assert.equal(runner.cancel(job.id), false)
+})
+
 test('自动总结：逐节保存后才处理下一节，结束时汇总模型和云转写费用', async (t) => {
   const seen = []
   const sawPreviousSaved = []

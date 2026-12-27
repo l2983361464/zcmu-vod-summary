@@ -456,7 +456,7 @@ export class AutoSummaryRunner {
       finishedAt: '',
     }
     await this.jobs.save(job)
-    const active = { job, selection, info, controller: new AbortController(), promise: null }
+    const active = { job, selection, info, controller: new AbortController(), promise: null, beforeRecords: new Map() }
     this.active = active
     active.promise = Promise.resolve()
       .then(() => this.#run(active))
@@ -711,6 +711,8 @@ export class AutoSummaryRunner {
           continue
         }
         const beforeCost = job.cost.totalCny
+        const beforeRecord = this.store.get(item.courseId)
+        active.beforeRecords.set(item.courseId, beforeRecord ? clone(beforeRecord) : null)
         item.status = 'running'
         item.startedAt = this.iso()
         item.stage = item.deriveFrom ? `由已有${MODE_LABEL[item.deriveFrom]}生成${MODE_LABEL[item.versions[0]]}` : '准备材料'
@@ -727,14 +729,24 @@ export class AutoSummaryRunner {
           this.#recordFailure(item, error, aborted)
           if (aborted) job.cancelled += 1
           else job.failed += 1
-          // 版本转换失败或取消时保留原版本和已总结状态，不因附加转换拖坏已有笔记；任务卡仍单独显示这次失败/取消。
-          if (!item.deriveFrom) {
+          if (aborted) {
+            // 停止不是失败：不把原笔记或当前课节染红。若准备阶段已把旧状态改成 working/failed，恢复处理前快照；新记录则撤回占位。
+            if (!item.deriveFrom) {
+              const current = this.store.get(item.courseId)
+              if (current && (current.status === 'working' || current.status === 'failed')) {
+                const previous = active.beforeRecords?.get(item.courseId)
+                if (previous) await this.store.upsert(previous).catch(() => {})
+                else await this.store.remove(item.courseId).catch(() => {})
+              }
+            }
+          } else if (!item.deriveFrom) {
+            // 版本转换失败时保留原版本和已总结状态；普通生成失败仍标红。
             await this.store
               .upsert({
                 id: item.courseId,
                 status: 'failed',
                 stage: '',
-                error: aborted ? '已取消自动总结' : `自动总结失败：${item.error}`,
+                error: `自动总结失败：${item.error}`,
                 errorDetail: item.errorDetail || '',
               })
               .catch(() => {})

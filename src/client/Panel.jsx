@@ -1150,14 +1150,27 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
     if (!job || cancelBusy) return
     setCancelBusy(true)
     try {
-      await getJson('/zcmu-vod/jobs/cancel', {
+      const data = await getJson('/zcmu-vod/jobs/cancel', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ id: job.id }),
       })
-      await refreshJob()
+      let latest = data?.job || (await refreshJob())
+      if (data?.job) setJob(data.job)
+      const deadline = Date.now() + 15000
+      while (latest?.status === 'running' && Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350))
+        latest = await refreshJob()
+      }
+      if (latest?.status === 'cancelled') {
+        showToast(`已停止自动总结；已完成并保存的 ${latest.completed || 0} 节仍保留，其余未处理节次已跳过。`)
+      } else if (latest?.status === 'running') {
+        showToast('停止请求已发送，后台正在中止当前步骤，不会继续处理后面的节次；已完成并保存的笔记会保留。')
+      } else if (latest?.status) {
+        showToast(`自动总结已结束（${latest.status === 'completed' ? '在停止前已完成' : latest.status}）。`)
+      }
     } catch (err) {
-      showToast(`取消失败：${String(err?.message ?? err)}`)
+      showToast(`停止失败：${String(err?.message ?? err)}`)
     } finally {
       setCancelBusy(false)
     }
@@ -1920,8 +1933,14 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
               loading={loadingLessons}
               getRecord={(id) => itemById.get(String(id)) || null}
             />
-            <button type="button" className="zv-btn zv-btn-primary" onClick={startLesson} disabled={!selectedLesson || jobRunning || jobStarting}>
-              {jobRunning ? '自动总结运行中…' : jobStarting ? '正在启动…' : '自动总结这堂课'}
+            <button
+              type="button"
+              className={`zv-btn ${jobRunning ? 'zv-btn-stop' : 'zv-btn-primary'}`}
+              onClick={jobRunning ? cancelJob : startLesson}
+              disabled={jobRunning ? cancelBusy : !selectedLesson || jobStarting}
+              title={jobRunning ? '停止当前自动总结任务；已完成并保存的笔记会保留，尚未处理的节次不会再执行' : '自动准备这堂课的所选版本，无需发送提示词'}
+            >
+              {jobRunning ? <><span className="zv-stop-icon" aria-hidden="true" />{cancelBusy ? '正在停止…' : '停止自动总结'}</> : jobStarting ? '正在启动…' : '自动总结这堂课'}
             </button>
           </div>
           <div className="zv-gen-row">
@@ -1945,12 +1964,12 @@ export function ZcmuPanel({ startSummary, startLogin, openSession }) {
           <div className="zv-batch-row">
             <button
               type="button"
-              className="zv-btn zv-btn-primary"
-              onClick={startCourseBatch}
-              disabled={!selectedCourse || !lessons.length || loadingLessons || !batchTargets.length || jobRunning || jobStarting}
-              title="一键自动处理当前课程所选版本的所有目标节次；无需发送提示词，每完成一节立即保存，默认跳过已有对应版本的节次"
+              className={`zv-btn ${jobRunning ? 'zv-btn-stop' : 'zv-btn-primary'}`}
+              onClick={jobRunning ? cancelJob : startCourseBatch}
+              disabled={jobRunning ? cancelBusy : !selectedCourse || !lessons.length || loadingLessons || !batchTargets.length || jobStarting}
+              title={jobRunning ? '停止当前自动总结任务；已完成并保存的笔记会保留，尚未处理的节次不会再执行' : '一键自动处理当前课程所选版本的所有目标节次；无需发送提示词，每完成一节立即保存，默认跳过已有对应版本的节次'}
             >
-              {jobRunning ? '自动总结运行中…' : jobStarting ? '正在启动…' : '一键自动总结整门课'}
+              {jobRunning ? <><span className="zv-stop-icon" aria-hidden="true" />{cancelBusy ? '正在停止…' : '停止自动总结'}</> : jobStarting ? '正在启动…' : '一键自动总结整门课'}
             </button>
             <label
               className="zv-check"
@@ -2323,6 +2342,13 @@ const STYLES = `
 .zv-btn-primary:hover{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);opacity:.88}
 .zv-btn.zv-btn-primary:disabled{opacity:1;background:var(--dsw-alias-bg-layer-1);
   border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-tertiary);cursor:not-allowed}
+.zv-btn.zv-btn-stop{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--dsw-alias-state-error-primary);
+  border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 48%,var(--dsw-alias-border-l1));
+  background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,var(--dsw-alias-bg-layer-1))}
+.zv-btn.zv-btn-stop:hover{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 15%,var(--dsw-alias-bg-layer-1))}
+.zv-btn.zv-btn-stop:disabled{opacity:.72;cursor:wait}
+.zv-stop-icon{display:inline-block;flex:none;width:8px;height:8px;border-radius:2px;background:currentColor}
 .zv-danger{color:var(--dsw-alias-state-error-primary)}
 .zv-btn.zv-danger{border-color:var(--dsw-alias-border-l1)}
 .zv-top{flex:none;padding:4px max(24px,calc((100% - 1040px)/2)) 10px}
